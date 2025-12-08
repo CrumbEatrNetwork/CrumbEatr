@@ -614,6 +614,8 @@ fn stable_mem_read(page: u64) -> Vec<(u64, Blob)> {
 
 #[export_name = "canister_query mention_costs"]
 fn mention_costs() {
+    use std::collections::HashSet;
+
     let handles: Vec<String> = parse(&arg_data_raw());
 
     // Prevent DoS: limit input size
@@ -624,10 +626,13 @@ fn mention_costs() {
 
     reply(read(|state| {
         let caller_id = state.principal_to_user(caller()).map(|u| u.id);
+        // Deduplicate by user ID to handle case variations like @Alice and @alice
+        let mut seen_user_ids = HashSet::new();
         handles
             .into_iter()
             .filter_map(|handle| state.user(&handle))
             .filter(|user| Some(user.id) != caller_id) // Exclude self-mentions
+            .filter(|user| seen_user_ids.insert(user.id)) // Deduplicate by user ID
             .map(|user| user.mention_cost)
             .sum::<Credits>()
     }))

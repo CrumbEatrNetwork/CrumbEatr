@@ -319,7 +319,6 @@ impl Post {
             } else {
                 0
             }
-            + calculate_mention_costs(state, &self.body, self.user)
     }
 
     pub fn make_hot(&mut self, user_id: UserId, user_balance: Token) {
@@ -417,8 +416,12 @@ impl Post {
                 }
             }
             let user_id = user.id;
+
+            // Capture old body before updating for mention cost calculation
+            let old_body = post.body.clone();
+
             post.tags = tags(CONFIG.max_tag_length, &body);
-            post.body = body;
+            post.body.clone_from(&body);
             post.valid(&blobs)?;
             let old_blob_ids = post
                 .files
@@ -430,12 +433,72 @@ impl Post {
                 .filter(|(id, _)| !old_blob_ids.contains(id.as_str()))
                 .count();
             let costs = post.costs(state, new_blobs);
+
+            // Calculate NEW mention costs (mentions in new body that weren't in old body)
+            let old_mention_ids: std::collections::HashSet<UserId> =
+                user_handles(CONFIG.max_tag_length, &old_body)
+                    .into_iter()
+                    .filter_map(|handle| state.user(&handle).map(|u| u.id))
+                    .collect();
+
+            let mut seen_new_mention_ids = std::collections::HashSet::new();
+            let new_mentions: Vec<UserId> = user_handles(CONFIG.max_tag_length, &body)
+                .into_iter()
+                .filter_map(|handle| state.user(&handle).map(|u| u.id))
+                .filter(|id| *id != user_id) // Skip self-mentions
+                .filter(|id| seen_new_mention_ids.insert(*id)) // Deduplicate by user ID
+                .filter(|id| !old_mention_ids.contains(id)) // Only truly new mentions
+                .collect();
+
+            // Calculate total mention costs for new mentions
+            let mention_costs: Credits = new_mentions
+                .iter()
+                .filter_map(|id| state.users.get(id))
+                .map(|u| u.mention_cost)
+                .sum();
+
+            // Validate user has enough credits for everything
+            let total_required = costs
+                .checked_add(mention_costs)
+                .ok_or("cost calculation overflow")?;
+            let user_credits = state.users.get(&user_id).ok_or("no user found")?.credits();
+            if user_credits < total_required {
+                return Err(format!(
+                    "not enough credits (need {}, have {})",
+                    total_required, user_credits
+                ));
+            }
+
+            // Charge base costs
             state.charge_in_realm(
                 user_id,
                 costs,
                 post.realm.as_ref(),
                 format!("editing of post [{0}](#/post/{0})", id),
             )?;
+
+            // Charge for new mentions via credit_transfer (no notifications on edit)
+            for mentioned_user_id in new_mentions {
+                let mention_cost = state
+                    .users
+                    .get(&mentioned_user_id)
+                    .ok_or("mentioned user not found")?
+                    .mention_cost;
+
+                if mention_cost > 0 {
+                    let reward_amount = mention_cost / 2;
+                    let fee_amount = mention_cost - reward_amount;
+                    state.credit_transfer(
+                        user_id,
+                        mentioned_user_id,
+                        reward_amount,
+                        fee_amount,
+                        Destination::Rewards,
+                        format!("mention from edited post [{0}](#/post/{0})", id),
+                        None,
+                    )?;
+                }
+            }
             post.patches.push((post.timestamp, patch));
             post.timestamp = timestamp;
 
@@ -535,6 +598,7 @@ impl Post {
             (user_balance / token::base()).min(CONFIG.post_heat_token_balance_cap) as u32,
         );
         let costs = post.costs(state, blobs.len());
+        let mention_costs = calculate_mention_costs(state, &post.body, user_id);
         post.valid(blobs)?;
         let future_id = state.next_post_id;
         let is_comment = parent.is_some();
@@ -547,11 +611,32 @@ impl Post {
             } else {
                 CONFIG.max_posts_per_day
             });
+
+        // Calculate total credits needed upfront (base + excess penalty + mentions)
+        let excess_penalty = if excess_factor > 0 {
+            CONFIG.excess_penalty * excess_factor as Credits
+                + blobs.len() as Credits * CONFIG.excess_penalty * excess_factor as Credits
+        } else {
+            0
+        };
+        let total_required = costs
+            .checked_add(mention_costs)
+            .and_then(|c| c.checked_add(excess_penalty))
+            .ok_or("cost calculation overflow")?;
+
+        // Validate user has enough credits for everything before any charging
+        let user_credits = state.users.get(&user_id).ok_or("no user found")?.credits();
+        if user_credits < total_required {
+            return Err(format!(
+                "not enough credits (need {}, have {})",
+                total_required, user_credits
+            ));
+        }
+
         if excess_factor > 0 {
-            let excess_penalty = CONFIG.excess_penalty * excess_factor as Credits;
             state.charge_in_realm(
                 user_id,
-                excess_penalty + blobs.len() as Credits * excess_penalty,
+                excess_penalty,
                 realm.as_ref(),
                 "excessive posting penalty",
             )?;
@@ -619,7 +704,7 @@ impl Post {
             _ => (),
         };
 
-        notify_about(state, &post);
+        notify_about(state, &post)?;
 
         if post.parent.is_none() {
             state.root_posts += 1
@@ -785,7 +870,7 @@ pub fn change_realm(state: &mut State, root_post_id: PostId, new_realm: Option<S
     }
 }
 
-fn notify_about(state: &mut State, post: &Post) {
+fn notify_about(state: &mut State, post: &Post) -> Result<(), String> {
     let post_user = state.users.get(&post.user).expect("no user found");
     let user_filter = post_user.get_filter();
 
@@ -813,10 +898,10 @@ fn notify_about(state: &mut State, post: &Post) {
             .get(post_id)
             .and_then(|post| state.users.get(&post.user).map(|user| user.id))
         else {
-            return;
+            return Ok(());
         };
         if notified.contains(&user_id) {
-            return;
+            return Ok(());
         }
         if let Some(user) = state.users.get_mut(&user_id) {
             if user.accepts(post.user, &user_filter) {
@@ -826,43 +911,51 @@ fn notify_about(state: &mut State, post: &Post) {
         }
     }
 
-    user_handles(CONFIG.max_tag_length, &post.body)
+    // Process mentions: charge poster and reward mentioned users
+    // Only skip self-mentions for charging - context doesn't matter
+    // Deduplicate by user ID to handle case variations like @Alice and @alice
+    let mut seen_mention_ids = std::collections::HashSet::new();
+    let mentioned_users: Vec<UserId> = user_handles(CONFIG.max_tag_length, &post.body)
         .into_iter()
         .filter_map(|handle| state.user(&handle).map(|user| user.id))
-        .filter(|id| !notified.contains(id) && *id != post.user) // Add self-mention filter
-        .collect::<Vec<_>>()
-        .into_iter()
-        .for_each(|mentioned_user_id| {
-            // Extract mention_cost while immutable borrow is active, then drop borrow
-            let mention_cost = state
-                .users
-                .get(&mentioned_user_id)
-                .expect("no user found")
-                .mention_cost;
+        .filter(|id| *id != post.user) // Only skip self-mentions
+        .filter(|id| seen_mention_ids.insert(*id)) // Deduplicate by user ID
+        .collect();
 
-            // Now borrow is dropped, safe to call mutable functions
-            // Distribute 50% of mention cost as rewards
-            if mention_cost > 0 {
-                // Calculate burned and reward amounts (avoid losing 1 credit on odd amounts)
-                let burned_amount = mention_cost / 2;
-                let reward_amount = mention_cost - burned_amount;
-                state.spend_to_user_rewards(
-                    mentioned_user_id,
-                    reward_amount,
-                    format!("mention reward from post [{0}](#/post/{0})", post.id),
-                );
-            }
+    for mentioned_user_id in mentioned_users {
+        let mention_cost = state
+            .users
+            .get(&mentioned_user_id)
+            .ok_or("mentioned user not found")?
+            .mention_cost;
 
-            // Send notification if user accepts (get mutable reference)
+        // Charge for mention via credit_transfer (like reactions)
+        if mention_cost > 0 {
+            let reward_amount = mention_cost / 2;
+            let fee_amount = mention_cost - reward_amount;
+            state.credit_transfer(
+                post.user,
+                mentioned_user_id,
+                reward_amount,
+                fee_amount,
+                Destination::Rewards,
+                format!("mention from post [{0}](#/post/{0})", post.id),
+                None,
+            )?;
+        }
+
+        // Notification is separate from charging - skip if already notified
+        if !notified.contains(&mentioned_user_id) {
             let user = state
                 .users
                 .get_mut(&mentioned_user_id)
-                .expect("no user found");
+                .ok_or("mentioned user not found")?;
             if user.accepts(post.user, &user_filter) {
                 user.notify_about_post("You were mentioned in a post", post.id);
                 notified.insert(user.id);
             }
-        });
+        }
+    }
 
     if let Some(parent_id) = post.parent {
         state
@@ -892,6 +985,7 @@ fn notify_about(state: &mut State, post: &Post) {
                 }
             });
     }
+    Ok(())
 }
 
 // Extracts hashtags from a string.
@@ -905,13 +999,16 @@ fn user_handles(max_tag_length: usize, input: &str) -> BTreeSet<String> {
 }
 
 /// Calculate total mention costs for a post or comment.
-/// Excludes self-mentions and uses BTreeSet deduplication.
+/// Excludes self-mentions and deduplicates by user ID (case-insensitive).
 /// Note: Mention count validation happens in Post::valid()
 fn calculate_mention_costs(state: &State, body: &str, author_id: UserId) -> Credits {
+    // Deduplicate by user ID to handle case variations like @Alice and @alice
+    let mut seen_user_ids = std::collections::HashSet::new();
     user_handles(CONFIG.max_tag_length, body)
         .into_iter()
         .filter_map(|handle| state.user(&handle))
         .filter(|user| user.id != author_id) // Don't charge for self-mentions
+        .filter(|user| seen_user_ids.insert(user.id)) // Deduplicate by user ID
         .map(|user| user.mention_cost)
         .sum()
 }
