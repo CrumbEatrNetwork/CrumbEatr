@@ -93,8 +93,16 @@ const FeedExtender = ({
                         currState={() => contains(window.user.feeds, filter)}
                         toggler={() =>
                             window.api
-                                .call("toggle_following_feed", filter)
-                                .then(window.reloadUser)
+                                .call<
+                                    { Ok: boolean } | { Err: string }
+                                >("toggle_following_feed", filter)
+                                .then((result) => {
+                                    if (result && "Err" in result) {
+                                        alert(result.Err);
+                                        return;
+                                    }
+                                    window.reloadUser();
+                                })
                         }
                     />
                     {filter.length == 1 && (

@@ -552,8 +552,8 @@ fn toggle_following_feed() {
         reply(
             state
                 .principal_to_user_mut(caller())
-                .map(|user| user.toggle_following_feed(tags))
-                .unwrap_or_default(),
+                .ok_or_else(|| "user not found".to_string())
+                .and_then(|user| user.toggle_following_feed(tags)),
         )
     })
 }

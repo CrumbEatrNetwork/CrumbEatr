@@ -298,22 +298,38 @@ impl User {
         });
     }
 
-    pub fn toggle_following_feed(&mut self, tags: Vec<String>) -> bool {
-        // Validate tag lengths (max 50 characters per tag)
-        if tags.iter().any(|t| t.len() > 50) {
-            return false;
+    pub fn toggle_following_feed(&mut self, tags: Vec<String>) -> Result<bool, String> {
+        const MAX_QUERY_SIZE: usize = 1000;
+
+        let tags_size = tags.iter().map(|tag| tag.len()).sum::<usize>();
+        if tags_size > MAX_QUERY_SIZE {
+            return Err("feed size limit exceeded".to_string());
         }
 
-        let tags = tags.into_iter().map(|tag| tag.to_lowercase()).collect();
+        let tags: std::collections::BTreeSet<String> =
+            tags.into_iter().map(|tag| tag.to_lowercase()).collect();
         if let Some(i) = covered_by_feeds(&self.feeds, &tags, true) {
             self.feeds.remove(i);
-            return false;
+            return Ok(false);
         }
-        if let Some(tag) = tags.first() {
+
+        if self
+            .feeds
+            .iter()
+            .flat_map(|feed| feed.iter().map(|tag| tag.len()))
+            .sum::<usize>()
+            + tags_size
+            >= MAX_QUERY_SIZE
+        {
+            return Err("feed size limit exceeded".to_string());
+        }
+
+        if let Some(tag) = tags.iter().next() {
             self.filters.tags.remove(tag);
         }
-        self.feeds.push(tags.into_iter().collect());
-        true
+
+        self.feeds.push(tags);
+        Ok(true)
     }
 
     pub fn personal_feed<'a>(
