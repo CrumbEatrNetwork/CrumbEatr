@@ -73,3 +73,41 @@ pub fn time() -> u64 {
     #[cfg(not(test))]
     ic_cdk::api::time()
 }
+
+// Inspect incoming ingress messages to reject unauthorized calls at near-zero cycle cost
+// This provides cycle drain protection by rejecting messages before they consume resources
+#[ic_cdk::inspect_message]
+fn inspect_message() {
+    let method = ic_cdk::api::call::method_name();
+    let caller = ic_cdk::caller();
+
+    // Block non-controller access to sensitive methods
+    let controller_only_methods = [
+        "backup",
+        "force_emergency_upgrade",
+        "prod_release",
+        "stable_mem_read",
+    ];
+    if controller_only_methods.contains(&method.as_str()) && !ic_cdk::api::is_controller(&caller) {
+        return;
+    }
+
+    // Expensive queries that must ONLY be called as queries, never as updates
+    // Calling these as updates would consume excessive cycles and enable DoS attacks
+    let expensive_queries = [
+        "donors",
+        "balances",
+        "tokens_to_mint",
+        "users",
+        "logs",
+        "stable_mem_read",
+        "distribution",
+        "realms_data",
+        "stats",
+    ];
+    if expensive_queries.contains(&method.as_str()) {
+        return;
+    }
+
+    ic_cdk::api::call::accept_message();
+}

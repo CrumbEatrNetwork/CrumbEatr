@@ -599,6 +599,10 @@ fn realm_search() {
 
 #[query]
 fn stable_mem_read(page: u64) -> Vec<(u64, Blob)> {
+    let caller = ic_cdk::caller();
+    if !ic_cdk::api::is_controller(&caller) {
+        ic_cdk::trap("only controllers can read stable memory");
+    }
     let offset = page * BACKUP_PAGE_SIZE as u64;
     let (heap_off, heap_size) = memory::heap_address();
     let memory_end = heap_off + heap_size;

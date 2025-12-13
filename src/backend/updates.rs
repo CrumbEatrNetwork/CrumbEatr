@@ -659,6 +659,10 @@ fn confirm_emergency_release() {
 // This function is the last resort of triggering the emergency upgrade and is expected to be used.
 #[update]
 fn force_emergency_upgrade() -> bool {
+    let caller = ic_cdk::caller();
+    if !ic_cdk::api::is_controller(&caller) {
+        ic_cdk::trap("only controllers can force emergency upgrades");
+    }
     mutate(|state| state.execute_pending_emergency_upgrade(true))
 }
 
@@ -838,6 +842,10 @@ fn check_candid_interface_compatibility() {
 
 #[update]
 fn backup() {
+    let caller = ic_cdk::caller();
+    if !ic_cdk::api::is_controller(&caller) {
+        ic_cdk::trap("only controllers can call backup");
+    }
     mutate(|state| {
         if !state.backup_exists {
             env::memory::heap_to_stable(state);
