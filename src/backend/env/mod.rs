@@ -520,6 +520,9 @@ impl State {
         log: T,
         notification: Option<String>,
     ) -> Result<(), String> {
+        if sender_id == receiver_id {
+            return Err("cannot transfer credits to yourself".to_string());
+        }
         let sender = self.users.get_mut(&sender_id).expect("no sender found");
         sender.change_credits(
             amount.checked_add(fee).ok_or("wrong credit amount")?,
