@@ -138,6 +138,20 @@ export const Content = ({
 const isALink = (val: string) =>
     val.match(/^https?:\/\/.+$/) || val.match(/^www\..+$/);
 
+/**
+ * Regex to match Twitter/X status URLs.
+ * Captures tweet ID (digits only) in group 3.
+ * Security: \d+ ensures only numeric IDs are extracted.
+ */
+const twitterLinkRegex =
+    /https?:\/\/(twitter|x)\.com\/[^/]+\/status(es)?\/(\d+)(\?[^\s]*)?/i;
+
+const extractTweetId = (value: unknown): string | null => {
+    if (typeof value !== "string") return null;
+    const match = value.match(twitterLinkRegex);
+    return match ? match[3] : null;
+};
+
 const linkRenderer =
     (preview?: boolean) =>
     ({ node, children, ...props }: any) => {
@@ -152,6 +166,12 @@ const linkRenderer =
             if (matches) {
                 const id = matches.pop();
                 return id ? <YouTube id={id} preview={preview} /> : null;
+            }
+
+            // Twitter/X
+            const tweetId = extractTweetId(child) || extractTweetId(props.href);
+            if (tweetId) {
+                return <Tweet tweetId={tweetId} preview={preview} />;
             }
 
             matches = isALink(child) || isALink(props.href);
@@ -363,6 +383,96 @@ const YouTube = ({ id, preview }: { id: string; preview?: boolean }) => {
         >
             YouTube
         </span>
+    );
+};
+
+const Tweet = ({ tweetId, preview }: { tweetId: string; preview?: boolean }) => {
+    const containerRef = React.useRef<HTMLDivElement>(null);
+    const [status, setStatus] = React.useState<
+        "idle" | "loading" | "loaded" | "error"
+    >(preview ? "idle" : "loading");
+
+    const loadTweet = React.useCallback(() => {
+        const container = containerRef.current;
+        if (!container) return;
+
+        const twttr = window.twttr;
+        if (!twttr) {
+            console.warn("Twitter widgets library not loaded");
+            setStatus("error");
+            return;
+        }
+
+        setStatus("loading");
+        container.innerHTML = "";
+
+        const isDarkTheme = window.user?.settings?.theme
+            ? [
+                  "black",
+                  "dark",
+                  "calm",
+                  "classic",
+                  "midnight",
+                  "dracula",
+                  "abyss",
+              ].includes(window.user.settings.theme)
+            : true;
+
+        twttr.widgets
+            .createTweet(tweetId, container, {
+                conversation: "none",
+                theme: isDarkTheme ? "dark" : "light",
+            })
+            .then((element) => {
+                if (element) {
+                    setStatus("loaded");
+                } else {
+                    setStatus("error");
+                }
+            })
+            .catch((err) => {
+                console.error("Failed to render tweet:", err);
+                setStatus("error");
+            });
+    }, [tweetId]);
+
+    React.useEffect(() => {
+        if (!preview && status === "loading") {
+            loadTweet();
+        }
+    }, [preview, status, loadTweet]);
+
+    React.useEffect(() => {
+        return () => {
+            const container = containerRef.current;
+            if (container) {
+                container.innerHTML = "";
+            }
+        };
+    }, []);
+
+    if (status === "error") {
+        return <div className="tweet-embed tweet-error">Tweet unavailable</div>;
+    }
+
+    if (status === "idle") {
+        return (
+            <span
+                data-meta="skipClicks"
+                className="tweet-preview"
+                onClick={loadTweet}
+            >
+                Load Tweet
+            </span>
+        );
+    }
+
+    return (
+        <div
+            ref={containerRef}
+            className="tweet-embed"
+            style={{ minHeight: status === "loading" ? "200px" : "auto" }}
+        />
     );
 };
 

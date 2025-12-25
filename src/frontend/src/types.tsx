@@ -328,5 +328,20 @@ declare global {
                 reporting_penalty_misbehaviour: number;
             };
         };
+
+        /** Twitter widget API - loaded from platform.twitter.com/widgets.js */
+        twttr?: {
+            widgets: {
+                createTweet: (
+                    tweetId: string,
+                    container: HTMLElement,
+                    options?: {
+                        conversation?: "none" | "all";
+                        theme?: "light" | "dark";
+                        align?: "left" | "center" | "right";
+                    },
+                ) => Promise<HTMLElement | undefined>;
+            };
+        };
     }
 }

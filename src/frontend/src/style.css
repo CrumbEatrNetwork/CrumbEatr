@@ -495,6 +495,42 @@ header {
     align-items: center;
 }
 
+.tweet-embed {
+    margin-top: 1em;
+    margin-bottom: 1em;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+}
+
+.tweet-embed.tweet-error {
+    padding: 1em 2em;
+    text-align: center;
+    opacity: 0.6;
+    font-style: italic;
+    background: rgba(128, 128, 128, 0.1);
+    border-radius: 8px;
+}
+
+.tweet-preview {
+    display: inline-block;
+    padding: 0.5em 1em;
+    background: #1da1f2;
+    color: white;
+    border-radius: 20px;
+    cursor: pointer;
+    font-weight: 500;
+    transition: background 0.2s ease;
+}
+
+.tweet-preview:hover {
+    background: #1a8cd8;
+}
+
+.tweet-embed iframe {
+    max-width: 100% !important;
+}
+
 #scroll_up_button {
     display: none;
     color: $dark_background;
