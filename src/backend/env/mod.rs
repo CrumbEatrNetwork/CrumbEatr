@@ -1104,12 +1104,26 @@ impl State {
         if burned_credits <= 0 {
             return Default::default();
         }
-        let active_user_balances = self.active_voters(now);
-        let supply_of_active_users = self.active_voting_power(now);
-        active_user_balances
+        // Filter to only non-controversial active users for revenue distribution
+        // Controversial users are excluded from passive income
+        let eligible_users: Vec<(UserId, Token)> = self
+            .users
+            .values()
+            .filter(|user| {
+                user.active_within_weeks(now, CONFIG.voting_power_activity_weeks)
+                    && !user.controversial()
+            })
+            .map(|user| (user.id, user.total_balance()))
+            .collect();
+        let supply_of_eligible_users: Token = eligible_users.iter().map(|(_, b)| b).sum();
+        if supply_of_eligible_users == 0 {
+            return Default::default();
+        }
+        eligible_users
+            .into_iter()
             .map(|(user_id, balance)| {
                 let revenue_share =
-                    burned_credits as f64 * balance as f64 / supply_of_active_users as f64;
+                    burned_credits as f64 * balance as f64 / supply_of_eligible_users as f64;
                 let e8s =
                     (revenue_share / CONFIG.credits_per_xdr as f64 * e8s_for_one_xdr as f64) as u64;
                 (user_id, e8s)
@@ -2558,12 +2572,17 @@ impl State {
                     log.clone(),
                     None,
                 )?;
-                self.principal_to_user_mut(principal)
-                    .expect("no user for principal found")
-                    .karma_donations
-                    .entry(*recipient)
-                    .and_modify(|donated| *donated = donated.saturating_add(delta))
-                    .or_insert(delta);
+                // Only track karma donations for non-controversial users
+                // Controversial users can still transfer rewards, but their reactions
+                // won't count toward recipients' token minting
+                if !user_controversial {
+                    self.principal_to_user_mut(principal)
+                        .expect("no user for principal found")
+                        .karma_donations
+                        .entry(*recipient)
+                        .and_modify(|donated| *donated = donated.saturating_add(delta))
+                        .or_insert(delta);
+                }
             }
         }
 
