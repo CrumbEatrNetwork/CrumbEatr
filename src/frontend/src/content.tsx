@@ -386,7 +386,13 @@ const YouTube = ({ id, preview }: { id: string; preview?: boolean }) => {
     );
 };
 
-const Tweet = ({ tweetId, preview }: { tweetId: string; preview?: boolean }) => {
+const Tweet = ({
+    tweetId,
+    preview,
+}: {
+    tweetId: string;
+    preview?: boolean;
+}) => {
     const containerRef = React.useRef<HTMLDivElement>(null);
     const [status, setStatus] = React.useState<
         "idle" | "loading" | "loaded" | "error"

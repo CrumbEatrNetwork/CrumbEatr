@@ -1129,11 +1129,10 @@ impl State {
             .values()
             .filter(|user| user.active_within_weeks(time(), 1))
             .count();
-        let user_shares = 1.max(
-            (num_active_users as f32
-                * (CONFIG.active_user_share_for_minting_promille as f32 / 1000.0))
-                as u64,
-        );
+        let user_shares = ((num_active_users as f32
+            * (CONFIG.active_user_share_for_minting_promille as f32 / 1000.0))
+            as u64)
+            .clamp(1, 100);
         let boostraping_mode =
             self.balances.values().sum::<Token>() < CONFIG.boostrapping_threshold_tokens;
         let mut tokens_to_mint: BTreeMap<UserId, Token> = Default::default();
