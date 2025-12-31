@@ -321,6 +321,14 @@ impl State {
         if self.voted_on_pending_proposal(caller) {
             return Err("a vote on a pending proposal detected".into());
         }
+        // Block cold wallet unlinking for controversial users
+        if self
+            .principal_to_user(caller)
+            .map(|user| user.controversial())
+            .unwrap_or(false)
+        {
+            return Err("cannot unlink cold wallet while under review".into());
+        }
         if let Some(user) = self.principal_to_user_mut(caller) {
             let principal = user.cold_wallet.take();
             user.cold_balance = 0;
@@ -831,7 +839,7 @@ impl State {
                 created_at_time: None,
             },
         )
-        .map_err(|err| format!("tip transfer failed: {:?}", err))?;
+        .map_err(|err| err.to_string())?;
         Post::mutate(self, &post_id, |post| {
             post.tips.push((tipper_id, amount));
             Ok(())
@@ -2043,6 +2051,17 @@ impl State {
         };
         if self.voted_on_pending_proposal(old_principal) {
             return Err("pending proposal with the current principal as voter exists".into());
+        }
+        // Block principal change for controversial users
+        if self
+            .principal_to_user(old_principal)
+            .map(|user| user.controversial())
+            .unwrap_or(false)
+        {
+            // Re-insert the request so they can try again after review period
+            self.principal_change_requests
+                .insert(new_principal, old_principal);
+            return Err("account frozen: cannot change principal while under review".into());
         }
         if new_principal == Principal::anonymous() {
             return Err("wrong principal".into());

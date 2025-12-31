@@ -205,6 +205,20 @@ pub enum TransferError {
     GenericError(GenericError),
 }
 
+impl std::fmt::Display for TransferError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            TransferError::GenericError(e) => write!(f, "{}", e.message),
+            TransferError::InsufficientFunds(_) => write!(f, "insufficient funds"),
+            TransferError::TemporarilyUnavailable => write!(f, "temporarily unavailable"),
+            TransferError::BadFee(_) => write!(f, "incorrect fee"),
+            TransferError::Duplicate(_) => write!(f, "duplicate transaction"),
+            TransferError::TooOld => write!(f, "transaction too old"),
+            TransferError::CreatedInFuture(_) => write!(f, "transaction created in future"),
+        }
+    }
+}
+
 #[cfg_attr(test, derive(PartialEq))]
 #[derive(CandidType, Debug, Serialize, Deserialize)]
 pub struct AllowanceChanged {
@@ -626,6 +640,18 @@ pub fn transfer(
         }));
     }
 
+    // Block transfers from controversial users (frozen accounts)
+    if state
+        .principal_to_user(owner)
+        .map(|user| user.controversial())
+        .unwrap_or(false)
+    {
+        return Err(TransferError::GenericError(GenericError {
+            error_code: 6,
+            message: "transfers frozen: account under review".to_string(),
+        }));
+    }
+
     if memo.as_ref().map(|bytes| bytes.len()) > Some(32) {
         return Err(TransferError::GenericError(GenericError {
             error_code: 2,
@@ -927,6 +953,18 @@ pub fn transfer_from(
     if effective_time.saturating_sub(5 * MINUTE) > now {
         return Err(TransferFromError::CreatedInFuture(CreatedInFuture {
             ledger_time: now,
+        }));
+    }
+
+    // Block transfers from controversial users' accounts (frozen accounts)
+    if state
+        .principal_to_user(from.owner)
+        .map(|user| user.controversial())
+        .unwrap_or(false)
+    {
+        return Err(TransferFromError::GenericError(GenericError {
+            error_code: 6,
+            message: "transfers frozen: account under review".to_string(),
         }));
     }
 
