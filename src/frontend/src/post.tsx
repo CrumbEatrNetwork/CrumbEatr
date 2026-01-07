@@ -356,6 +356,7 @@ export const PostView = ({
                     <PostView
                         id={post.extension.Repost}
                         repost={true}
+                        isFeedItem={isFeedItem}
                         classNameArg="post_extension repost"
                     />
                 )}
