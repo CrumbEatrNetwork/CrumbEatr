@@ -474,6 +474,7 @@ fn last_posts() {
         reply(
             state
                 .last_posts(optional(realm), offset, 0, /* with_comments = */ false)
+                .filter(|post| blacklist_filter(user, post))
                 .filter(|post| !filtered || personal_filter(state, user, post))
                 .skip(page * CONFIG.feed_page_size)
                 .take(CONFIG.feed_page_size)
