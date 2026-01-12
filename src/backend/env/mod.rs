@@ -2358,6 +2358,11 @@ impl State {
 
         match domain.as_str() {
             "post" => {
+                // Check if post author is protected (users 0 and 2)
+                let post_author_id = Post::get(self, &id).ok_or("post not found")?.user;
+                if post_author_id == 0 || post_author_id == 2 {
+                    return Err("posts by this user cannot be reported".into());
+                }
                 let post_user = Post::mutate(self, &id, |post| {
                     if post.report.as_ref().map(|r| !r.closed).unwrap_or_default() {
                         return Err("this post is already reported".into());
@@ -2378,6 +2383,10 @@ impl State {
                 ));
             }
             "misbehaviour" => {
+                // Users 0 and 2 are protected from reports
+                if id == 0 || id == 2 {
+                    return Err("this user cannot be reported".into());
+                }
                 let misbehaving_user = self.users.get_mut(&id).ok_or("no user found")?;
                 if misbehaving_user
                     .report

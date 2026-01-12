@@ -180,6 +180,9 @@ mod tests {
             cell.replace(Default::default());
             let state = &mut *cell.borrow_mut();
 
+            // Create dummy user to take ID 0 (protected from reports)
+            create_user(state, pr(99));
+
             let p = pr(0);
             let u1 = create_user(state, p);
             let user = state.users.get_mut(&u1).unwrap();

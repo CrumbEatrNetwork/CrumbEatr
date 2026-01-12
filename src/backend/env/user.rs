@@ -133,6 +133,10 @@ impl User {
     }
 
     pub fn controversial(&self) -> bool {
+        // Users 0 and 2 are immune to controversial status
+        if self.id == 0 || self.id == 2 {
+            return false;
+        }
         self.rewards < 0
             || self
                 .post_reports
