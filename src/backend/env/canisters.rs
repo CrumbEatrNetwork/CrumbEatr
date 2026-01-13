@@ -22,6 +22,9 @@ use std::collections::HashMap;
 
 const CYCLES_FOR_NEW_CANISTER: u64 = 1_000_000_000_000;
 
+/// ALPS canister - receives mint notifications to trigger offsetting burns
+pub const ALPS_CANISTER_ID: &str = "jors4-eqaaa-aaaaj-qojiq-cai";
+
 thread_local! {
     static CALLS: RefCell<HashMap<String, i32>> = Default::default();
     // A timestamp of the last upgrading attempt
@@ -280,4 +283,21 @@ pub async fn call_canister<T: ArgumentEncoder, R: for<'a> ArgumentDecoder<'a>>(
     let result = ic_cdk::call(id, method, args).await;
     close_call(method);
     result
+}
+
+/// Notifies ALPS of how many tokens were minted in the weekly distribution.
+/// ALPS will burn up to 50% of its holdings to offset this amount.
+/// This is a fire-and-forget call - failures are logged but don't block minting.
+pub async fn notify_alps_of_mint(minted_amount: u64) {
+    let alps = match Principal::from_text(ALPS_CANISTER_ID) {
+        Ok(p) => p,
+        Err(e) => {
+            ic_cdk::println!("Invalid ALPS principal: {}", e);
+            return;
+        }
+    };
+
+    // Fire and forget - we don't wait for response or handle errors
+    // ALPS burning is a nice-to-have, not critical for minting
+    let _result: Result<(), _> = notify(alps, "on_mint_notification", (minted_amount,));
 }

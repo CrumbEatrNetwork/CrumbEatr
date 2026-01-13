@@ -1291,6 +1291,15 @@ impl State {
             for user in self.users.values_mut() {
                 user.karma_donations.clear();
             }
+
+            // Notify ALPS to burn offsetting tokens
+            #[cfg(target_arch = "wasm32")]
+            if minted_tokens > 0 {
+                let minted_with_decimals = minted_tokens * token::base();
+                ic_cdk::spawn(async move {
+                    canisters::notify_alps_of_mint(minted_with_decimals).await;
+                });
+            }
         }
     }
 
