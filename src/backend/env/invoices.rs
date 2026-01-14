@@ -13,7 +13,8 @@ use std::collections::HashMap;
 
 use crate::{mutate, read};
 
-use super::canisters::call_canister;
+use super::canisters::{call_canister, ALPS_CANISTER_ID};
+use super::config::CONFIG;
 
 const INVOICE_MAX_AGE_HOURS: u64 = 24 * super::HOUR;
 
@@ -30,6 +31,8 @@ struct IcpXdrConversionRateCertifiedResponse {
 #[derive(Clone, Deserialize, Serialize)]
 pub struct Invoice {
     pub e8s: u64,
+    #[serde(default)]
+    pub base_e8s: u64,
     pub paid_e8s: u64,
     pub paid: bool,
     time: u64,
@@ -48,16 +51,18 @@ impl Invoices {
             .retain(|_, invoice| time() - invoice.time < INVOICE_MAX_AGE_HOURS)
     }
 
-    fn create(invoice_id: Principal, e8s: u64) -> Result<Invoice, String> {
-        if e8s == 0 {
+    fn create(invoice_id: Principal, base_e8s: u64) -> Result<Invoice, String> {
+        if base_e8s == 0 {
             return Err("wrong ICP/XDR ratio".into());
         }
+        let surcharge_e8s = base_e8s * CONFIG.alps_surcharge_permyriad / 10000;
         let time = time();
         let sub_account = principal_to_subaccount(&invoice_id);
         let account = AccountIdentifier::new(&id(), &sub_account);
         let invoice = Invoice {
             paid: false,
-            e8s,
+            e8s: base_e8s + surcharge_e8s,
+            base_e8s,
             paid_e8s: 0,
             time,
             account,
@@ -92,14 +97,50 @@ impl Invoices {
             return Ok(invoice);
         }
         let balance = account_balance(invoice.account).await?;
-        let costs = Tokens::from_e8s(kilo_credits.max(1) * invoice.e8s);
-        if balance >= costs {
-            transfer(main_account(), costs, Memo(999), Some(invoice.sub_account)).await?;
+
+        // For backward compat with old invoices that don't have base_e8s
+        let base_e8s_per_kilo = if invoice.base_e8s == 0 {
+            invoice.e8s
+        } else {
+            invoice.base_e8s
+        };
+
+        let kilo = kilo_credits.max(1);
+        let total_costs = Tokens::from_e8s(kilo * invoice.e8s);
+        let base_costs = Tokens::from_e8s(kilo * base_e8s_per_kilo);
+        let surcharge_e8s = total_costs.e8s().saturating_sub(base_costs.e8s());
+
+        if balance >= total_costs {
+            // Transfer base to treasury
+            transfer(
+                main_account(),
+                base_costs,
+                Memo(999),
+                Some(invoice.sub_account),
+            )
+            .await?;
+
+            // Transfer surcharge to ALPS
+            if surcharge_e8s > fee().e8s() {
+                if let Ok(alps_principal) = Principal::from_text(ALPS_CANISTER_ID) {
+                    let alps_account = AccountIdentifier::new(&alps_principal, &DEFAULT_SUBACCOUNT);
+                    let surcharge = Tokens::from_e8s(surcharge_e8s);
+                    let sub_account = invoice.sub_account;
+                    spawn(async move {
+                        let _ =
+                            transfer(alps_account, surcharge, Memo(1000), Some(sub_account)).await;
+                    });
+                }
+            }
+
             // If after minting we still have some balance, move it to user's wallet.
             let rest = Tokens::from_e8s(
-                balance
-                    .e8s()
-                    .saturating_sub(costs.e8s().checked_add(fee().e8s()).ok_or("wrong costs")?),
+                balance.e8s().saturating_sub(
+                    total_costs
+                        .e8s()
+                        .checked_add(fee().e8s())
+                        .ok_or("wrong costs")?,
+                ),
             );
             if rest > fee() {
                 let future = transfer(
@@ -108,8 +149,6 @@ impl Invoices {
                     Memo(999),
                     Some(invoice.sub_account),
                 );
-                // We don't block on the transfer of remaining funds, because these funds are not
-                // critical for the further workflow.
                 spawn(async {
                     let _ = future.await;
                 });
@@ -117,13 +156,13 @@ impl Invoices {
             mutate(|state| {
                 if let Some(invoice) = state.accounting.invoices.get_mut(invoice_id) {
                     invoice.paid = true;
-                    invoice.paid_e8s = costs.e8s();
+                    invoice.paid_e8s = base_costs.e8s();
                 }
             });
         } else if kilo_credits > 0 {
             return Err(format!(
                 "ICP balance too low (need: {} ICP, got: {} ICP)",
-                costs, balance
+                total_costs, balance
             ));
         }
         read(|state| state.accounting.invoices.get(invoice_id).cloned())

@@ -69,6 +69,8 @@ pub struct Config {
 
     pub alps_min_cycle_balance: u64,
 
+    pub alps_surcharge_permyriad: u64,
+
     pub max_bucket_size: u64,
 
     pub max_posts_per_day: usize,
@@ -234,6 +236,11 @@ pub const CONFIG: &Config = &Config {
     child_canister_min_cycle_balance: 2 * ICP_CYCLES_PER_XDR,
 
     alps_min_cycle_balance: 2 * ICP_CYCLES_PER_XDR,
+
+    #[cfg(not(feature = "dev"))]
+    alps_surcharge_permyriad: 1894,
+    #[cfg(feature = "dev")]
+    alps_surcharge_permyriad: 0,
 
     num_hot_posts: 10000,
 

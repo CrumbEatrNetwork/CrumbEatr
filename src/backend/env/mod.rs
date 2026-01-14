@@ -1879,8 +1879,13 @@ impl State {
         mutate(|state| {
             if invoice.paid {
                 if let Some(user) = state.principal_to_user_mut(principal) {
+                    let base_e8s = if invoice.base_e8s == 0 {
+                        invoice.e8s
+                    } else {
+                        invoice.base_e8s
+                    };
                     user.change_credits(
-                        ((invoice.paid_e8s as f64 / invoice.e8s as f64)
+                        ((invoice.paid_e8s as f64 / base_e8s as f64)
                             * CONFIG.credits_per_xdr as f64) as Credits,
                         CreditsDelta::Plus,
                         "top up with ICP".to_string(),
