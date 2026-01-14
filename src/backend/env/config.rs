@@ -67,6 +67,8 @@ pub struct Config {
 
     pub child_canister_min_cycle_balance: u64,
 
+    pub alps_min_cycle_balance: u64,
+
     pub max_bucket_size: u64,
 
     pub max_posts_per_day: usize,
@@ -177,7 +179,7 @@ pub const CONFIG: &Config = &Config {
     #[cfg(not(test))]
     max_spendable_tokens: 120000,
 
-    min_treasury_balance_xdrs: 38, // ~$50
+    min_treasury_balance_xdrs: 44, // ~$58
 
     individual_minting_threshold_percentage: 2,
     minting_threshold_percentage: 50,
@@ -230,6 +232,8 @@ pub const CONFIG: &Config = &Config {
     main_canister_min_cycle_balance: 2 * ICP_CYCLES_PER_XDR,
     #[cfg(feature = "staging")]
     child_canister_min_cycle_balance: 2 * ICP_CYCLES_PER_XDR,
+
+    alps_min_cycle_balance: 2 * ICP_CYCLES_PER_XDR,
 
     num_hot_posts: 10000,
 

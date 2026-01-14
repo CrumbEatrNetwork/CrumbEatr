@@ -1094,6 +1094,16 @@ impl State {
                 _ => {}
             }
         }
+
+        #[cfg(not(feature = "dev"))]
+        if let Ok(alps_id) = Principal::from_text(canisters::ALPS_CANISTER_ID) {
+            match crate::canisters::top_up(alps_id, CONFIG.alps_min_cycle_balance).await {
+                Ok(true) => topped_up.push(alps_id),
+                Err(err) => mutate(|state| state.critical(err)),
+                _ => {}
+            }
+        }
+
         if !topped_up.is_empty() {
             mutate(|state| {
                 state.logger.debug(format!(
