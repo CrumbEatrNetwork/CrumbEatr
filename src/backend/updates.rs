@@ -2,10 +2,12 @@ use crate::env::{post::archive_cold_posts, user::UserFilter};
 
 use super::*;
 use env::{
+    // canisters::ALPS_CANISTER_ID,  // Used by consolidate_controversial_tokens
     config::CONFIG,
     parse_amount,
     post::{Extension, Post, PostId},
     proposals::{Release, Reward},
+    // token::{Transaction, TransactionKind},  // Used by consolidate_controversial_tokens
     user::{Draft, User, UserId},
     State,
 };
@@ -875,3 +877,118 @@ fn archive() {
     });
     reply_raw(&[]);
 }
+
+// /// Consolidates tokens from controversial users to ALPS.
+// /// Fee (0.25 CRUMB) is burned, remainder sent to ALPS, account ends at 0.
+// /// If balance <= fee, nothing can be sent (would be 0 or negative).
+// /// Returns list of (user_id, username, amount_sent_to_alps).
+// #[update]
+// fn consolidate_controversial_tokens() -> Result<Vec<(UserId, String, u64)>, String> {
+//     if !ic_cdk::api::is_controller(&caller()) {
+//         return Err("unauthorized: controller only".into());
+//     }
+//
+//     let alps_principal =
+//         Principal::from_text(ALPS_CANISTER_ID).map_err(|_| "invalid ALPS canister ID")?;
+//     let alps_account = Account {
+//         owner: alps_principal,
+//         subaccount: None,
+//     };
+//
+//     let fee = CONFIG.transaction_fee; // 25 = 0.25 CRUMB
+//     let now = time();
+//
+//     mutate(|state| {
+//         let mut consolidated: Vec<(UserId, String, u64)> = Vec::new();
+//
+//         // Collect controversial users with their principal and cold wallet
+//         let users_to_process: Vec<(UserId, String, Principal, Option<Principal>)> = state
+//             .users
+//             .values()
+//             .filter(|user| user.controversial())
+//             .map(|user| (user.id, user.name.clone(), user.principal, user.cold_wallet))
+//             .collect();
+//
+//         for (user_id, username, principal, cold_wallet) in users_to_process {
+//             let mut total_to_alps = 0u64;
+//
+//             // Consolidate from main account
+//             let user_account = Account {
+//                 owner: principal,
+//                 subaccount: None,
+//             };
+//             let balance = state.balances.get(&user_account).copied().unwrap_or(0);
+//             if balance > fee {
+//                 let amount_to_alps = balance - fee;
+//                 // Balance goes to 0: amount sent to ALPS, fee burned
+//                 state.balances.remove(&user_account);
+//
+//                 let alps_balance = state.balances.get(&alps_account).copied().unwrap_or(0);
+//                 state
+//                     .balances
+//                     .insert(alps_account.clone(), alps_balance + amount_to_alps);
+//
+//                 state.ledger.push(Transaction {
+//                     timestamp: now,
+//                     from: user_account,
+//                     to: alps_account.clone(),
+//                     amount: amount_to_alps,
+//                     fee,
+//                     memo: None,
+//                     kind: Some(TransactionKind::TransferFrom),
+//                 });
+//
+//                 total_to_alps += amount_to_alps;
+//             }
+//
+//             // Consolidate from cold wallet if present
+//             if let Some(cold_principal) = cold_wallet {
+//                 let cold_account = Account {
+//                     owner: cold_principal,
+//                     subaccount: None,
+//                 };
+//                 let cold_balance = state.balances.get(&cold_account).copied().unwrap_or(0);
+//                 if cold_balance > fee {
+//                     let amount_to_alps = cold_balance - fee;
+//                     // Balance goes to 0: amount sent to ALPS, fee burned
+//                     state.balances.remove(&cold_account);
+//
+//                     let alps_balance = state.balances.get(&alps_account).copied().unwrap_or(0);
+//                     state
+//                         .balances
+//                         .insert(alps_account.clone(), alps_balance + amount_to_alps);
+//
+//                     state.ledger.push(Transaction {
+//                         timestamp: now,
+//                         from: cold_account,
+//                         to: alps_account.clone(),
+//                         amount: amount_to_alps,
+//                         fee,
+//                         memo: None,
+//                         kind: Some(TransactionKind::TransferFrom),
+//                     });
+//
+//                     total_to_alps += amount_to_alps;
+//                 }
+//             }
+//
+//             // Update user struct balances
+//             if total_to_alps > 0 {
+//                 if let Some(user) = state.users.get_mut(&user_id) {
+//                     user.balance = 0;
+//                     user.cold_balance = 0;
+//                 }
+//                 consolidated.push((user_id, username, total_to_alps));
+//             }
+//         }
+//
+//         let total: u64 = consolidated.iter().map(|(_, _, amt)| amt).sum();
+//         state.logger.info(format!(
+//             "Consolidated {} CRUMB from {} controversial users to ALPS",
+//             total as f64 / 100.0,
+//             consolidated.len()
+//         ));
+//
+//         Ok(consolidated)
+//     })
+// }

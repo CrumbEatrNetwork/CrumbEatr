@@ -87,6 +87,7 @@ fn inspect_message() {
         "force_emergency_upgrade",
         "prod_release",
         "stable_mem_read",
+        // "consolidate_controversial_tokens",
     ];
     if controller_only_methods.contains(&method.as_str()) && !ic_cdk::api::is_controller(&caller) {
         return;

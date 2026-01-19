@@ -1099,7 +1099,9 @@ impl State {
         if let Ok(alps_id) = Principal::from_text(canisters::ALPS_CANISTER_ID) {
             match crate::canisters::top_up(alps_id, CONFIG.alps_min_cycle_balance).await {
                 Ok(true) => topped_up.push(alps_id),
-                Err(err) => mutate(|state| state.critical(err)),
+                Err(err) => {
+                    mutate(|state| state.logger.error(format!("ALPS top-up failed: {}", err)))
+                }
                 _ => {}
             }
         }
