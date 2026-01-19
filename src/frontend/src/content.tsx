@@ -168,8 +168,8 @@ const linkRenderer =
                 return id ? <YouTube id={id} preview={preview} /> : null;
             }
 
-            // Twitter/X
-            const tweetId = extractTweetId(child) || extractTweetId(props.href);
+            // Twitter/X - only check child text (like YouTube) to respect markdown link labels
+            const tweetId = extractTweetId(child);
             if (tweetId) {
                 return <Tweet tweetId={tweetId} preview={preview} />;
             }
