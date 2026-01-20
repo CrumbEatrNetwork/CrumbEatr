@@ -1867,28 +1867,36 @@ impl State {
         Ok(())
     }
 
-    pub async fn mint_credits(principal: Principal, kilo_credits: u64) -> Result<Invoice, String> {
-        if kilo_credits > CONFIG.max_credits_mint_kilos {
-            return Err(format!(
-                "can't mint more than {} thousands of credits",
-                CONFIG.max_credits_mint_kilos
-            ));
+    // Valid credit amounts: 0 (means 1000), 250, 500, 1000-10000
+    const VALID_CREDIT_AMOUNTS: &'static [u64] = &[
+        0, 250, 500, 1000, 2000, 3000, 4000, 5000, 6000, 7000, 8000, 9000, 10000,
+    ];
+
+    pub async fn mint_credits(principal: Principal, credits: u64) -> Result<Invoice, String> {
+        if !Self::VALID_CREDIT_AMOUNTS.contains(&credits) {
+            return Err("Invalid credit amount. Valid options: 250, 500, or 1000-10000".into());
         }
 
         let e8s_for_one_xdr = read(|state| state.e8s_for_one_xdr);
-        let invoice = Invoices::outstanding(&principal, kilo_credits, e8s_for_one_xdr).await?;
+        let invoice = Invoices::outstanding(&principal, credits, e8s_for_one_xdr).await?;
 
         mutate(|state| {
             if invoice.paid {
                 if let Some(user) = state.principal_to_user_mut(principal) {
+                    // Calculate credits from invoice base cost
+                    // base_e8s = e8s_for_one_xdr * credits / 1000
+                    // So: credits = base_e8s * 1000 / e8s_for_one_xdr
                     let base_e8s = if invoice.base_e8s == 0 {
                         invoice.e8s
                     } else {
                         invoice.base_e8s
                     };
+                    let invoice_credits = base_e8s * 1000 / e8s_for_one_xdr;
+                    let awarded_credits = ((invoice.paid_e8s as f64 / base_e8s as f64)
+                        * invoice_credits as f64)
+                        as Credits;
                     user.change_credits(
-                        ((invoice.paid_e8s as f64 / base_e8s as f64)
-                            * CONFIG.credits_per_xdr as f64) as Credits,
+                        awarded_credits,
                         CreditsDelta::Plus,
                         "top up with ICP".to_string(),
                     )?;

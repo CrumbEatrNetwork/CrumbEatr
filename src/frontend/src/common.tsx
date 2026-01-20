@@ -17,7 +17,7 @@ import { Principal } from "@dfinity/principal";
 import { IcrcAccount } from "@dfinity/ledger-icrc";
 import { Content } from "./content";
 
-export const USD_PER_XDR = 1.33;
+export const USD_PER_XDR = 1.36;
 
 export const MAX_POST_SIZE_BYTES = Math.ceil(1024 * 1024 * 1.9);
 

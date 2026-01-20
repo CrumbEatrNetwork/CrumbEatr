@@ -236,8 +236,8 @@ const shortenPrincipal = (principal: string) => {
 
 export const Wallet = () => {
     const [user, setUser] = React.useState(window.user);
-    const mintCredits = async (kilo_credits: number) =>
-        await window.api.call("mint_credits", kilo_credits);
+    const mintCredits = async (credits: number) =>
+        await window.api.call("mint_credits", credits);
 
     let { token_symbol, token_decimals, transaction_fee } =
         window.backendCache.config;
@@ -379,38 +379,47 @@ export const Wallet = () => {
                 <ButtonWithLoading
                     label="MINT"
                     onClick={async () => {
-                        const future_invoice = window.api.call<any>(
-                            "mint_credits",
-                            0,
-                        );
-                        const maxKilos =
-                            window.backendCache.config.max_credits_mint_kilos;
-                        const kilo_credits = parseInt(
+                        const validOptions = [
+                            "0.25",
+                            ".25",
+                            "0.5",
+                            ".5",
+                            "0.50",
+                            ".50",
+                            "1",
+                            "2",
+                            "3",
+                            "4",
+                            "5",
+                            "6",
+                            "7",
+                            "8",
+                            "9",
+                            "10",
+                        ];
+                        const input =
                             prompt(
-                                "Enter the number of 1000s of credits to mint " +
-                                    `(max: ${maxKilos})`,
+                                "Enter credit amount: 0.25, 0.5, or 1-10 (in 1000s)",
                                 "1",
-                            ) || "0",
+                            )?.trim() || "";
+                        if (!validOptions.includes(input)) {
+                            if (input)
+                                alert("Valid options: 0.25, 0.5, or 1-10");
+                            return;
+                        }
+                        const credits = Math.round(parseFloat(input) * 1000);
+
+                        const invoice_result = await window.api.call<any>(
+                            "mint_credits",
+                            credits,
                         );
-                        if (Number(kilo_credits) > maxKilos) {
-                            alert(
-                                `You can't mint more than ${
-                                    1000 * maxKilos
-                                } credits at once.`,
-                            );
-                            return;
-                        }
-                        if (!kilo_credits || isNaN(kilo_credits)) {
-                            return;
-                        }
-                        const invoice_result = await future_invoice;
                         if ("Err" in invoice_result) {
                             alert(`Error: ${invoice_result.Err}`);
                             return;
                         }
                         const { account, e8s } = invoice_result.Ok;
                         const userSubaccount = hex(account);
-                        const amount = Number(e8s) * kilo_credits;
+                        const amount = Number(e8s);
                         const response: any = await window.api.icp_transfer(
                             userSubaccount,
                             amount,
@@ -422,8 +431,9 @@ export const Wallet = () => {
                                     8,
                                 )} ICP on your wallet and try again.`,
                             );
+                            return;
                         }
-                        const result: any = await mintCredits(kilo_credits);
+                        const result: any = await mintCredits(credits);
                         if ("Err" in result) {
                             alert(`Error: ${result.Err}`);
                             return;

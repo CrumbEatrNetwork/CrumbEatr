@@ -87,11 +87,7 @@ test.describe("Report and transfer to user", () => {
         await page.goto("/");
         await page.getByTestId("toggle-user-section").click();
         page.on("dialog", async (dialog) => {
-            if (
-                dialog
-                    .message()
-                    .includes("Enter the number of 1000s of credits to mint")
-            ) {
+            if (dialog.message().includes("Enter credit amount")) {
                 await dialog.accept("1");
             }
         });

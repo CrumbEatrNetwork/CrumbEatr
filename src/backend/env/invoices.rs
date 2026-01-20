@@ -51,11 +51,24 @@ impl Invoices {
             .retain(|_, invoice| time() - invoice.time < INVOICE_MAX_AGE_HOURS)
     }
 
-    fn create(invoice_id: Principal, base_e8s: u64) -> Result<Invoice, String> {
-        if base_e8s == 0 {
+    fn create(
+        invoice_id: Principal,
+        e8s_for_one_xdr: u64,
+        credits: u64,
+    ) -> Result<Invoice, String> {
+        if e8s_for_one_xdr == 0 {
             return Err("wrong ICP/XDR ratio".into());
         }
-        let surcharge_e8s = base_e8s * CONFIG.alps_surcharge_permyriad / 10000;
+        // Base cost: credits/1000 XDR worth of ICP
+        let base_e8s = e8s_for_one_xdr * credits / 1000;
+
+        // Surcharge: flat ~$0.25 for small purchases, percentage for larger
+        let surcharge_e8s = if credits < 1000 {
+            e8s_for_one_xdr * CONFIG.alps_surcharge_permyriad / 10000
+        } else {
+            base_e8s * CONFIG.alps_surcharge_permyriad / 10000
+        };
+
         let time = time();
         let sub_account = principal_to_subaccount(&invoice_id);
         let account = AccountIdentifier::new(&id(), &sub_account);
@@ -77,13 +90,31 @@ impl Invoices {
 
     pub async fn outstanding(
         invoice_id: &Principal,
-        kilo_credits: u64,
+        credits: u64,
         e8s_for_one_xdr: u64,
     ) -> Result<Invoice, String> {
+        // credits == 0 means "just get/create invoice for 1000 credits"
+        let effective_credits = if credits == 0 { 1000 } else { credits };
+        let expected_base_e8s = e8s_for_one_xdr * effective_credits / 1000;
+
         let invoice = match read(|state| state.accounting.invoices.get(invoice_id).cloned()) {
-            Some(invoice) => invoice,
+            Some(existing) => {
+                // If unpaid invoice doesn't match requested credits, replace it
+                if !existing.paid && existing.base_e8s != expected_base_e8s {
+                    let invoice = Self::create(*invoice_id, e8s_for_one_xdr, effective_credits)?;
+                    mutate(|state| {
+                        state
+                            .accounting
+                            .invoices
+                            .insert(*invoice_id, invoice.clone());
+                    });
+                    invoice
+                } else {
+                    existing
+                }
+            }
             None => {
-                let invoice = Self::create(*invoice_id, e8s_for_one_xdr)?;
+                let invoice = Self::create(*invoice_id, e8s_for_one_xdr, effective_credits)?;
                 mutate(|state| {
                     state
                         .accounting
@@ -98,16 +129,8 @@ impl Invoices {
         }
         let balance = account_balance(invoice.account).await?;
 
-        // For backward compat with old invoices that don't have base_e8s
-        let base_e8s_per_kilo = if invoice.base_e8s == 0 {
-            invoice.e8s
-        } else {
-            invoice.base_e8s
-        };
-
-        let kilo = kilo_credits.max(1);
-        let total_costs = Tokens::from_e8s(kilo * invoice.e8s);
-        let base_costs = Tokens::from_e8s(kilo * base_e8s_per_kilo);
+        let total_costs = Tokens::from_e8s(invoice.e8s);
+        let base_costs = Tokens::from_e8s(invoice.base_e8s);
         let surcharge_e8s = total_costs.e8s().saturating_sub(base_costs.e8s());
 
         if balance >= total_costs {
@@ -159,12 +182,9 @@ impl Invoices {
                     invoice.paid_e8s = base_costs.e8s();
                 }
             });
-        } else if kilo_credits > 0 {
-            return Err(format!(
-                "ICP balance too low (need: {} ICP, got: {} ICP)",
-                total_costs, balance
-            ));
         }
+        // Don't error on low balance - just return unpaid invoice
+        // Frontend will show payment instructions
         read(|state| state.accounting.invoices.get(invoice_id).cloned())
             .ok_or("no invoice found".into())
     }
