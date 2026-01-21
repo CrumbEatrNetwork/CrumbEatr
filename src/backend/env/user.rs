@@ -508,6 +508,17 @@ impl User {
                 if !User::valid_info(&user.about, &settings) {
                     return Err("inputs too long".to_string());
                 }
+
+                if settings.get("theme") == Some(&"custom".to_string()) {
+                    let required = 1200 * token::base();
+                    if user.total_balance() < required {
+                        return Err(format!(
+                            "Custom theme requires at least 1200 {} tokens",
+                            CONFIG.token_symbol
+                        ));
+                    }
+                }
+
                 user.settings = settings;
             }
             Ok(())

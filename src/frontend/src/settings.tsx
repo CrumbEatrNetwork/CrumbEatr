@@ -2,7 +2,8 @@ import * as React from "react";
 import { ButtonWithLoading, HeadBar, ICP_LEDGER_ID } from "./common";
 import { User, UserFilter } from "./types";
 import { Principal } from "@dfinity/principal";
-import { setTheme } from "./theme";
+import { setTheme, CUSTOM_THEME_MIN_TOKENS, applyTheme } from "./theme";
+import { Theme } from "./types";
 
 export const Settings = ({ invite }: { invite?: string }) => {
     const user = window.user;
@@ -24,6 +25,20 @@ export const Settings = ({ invite }: { invite?: string }) => {
         num_followers: 0,
         downvotes: 0,
     });
+    const [customTheme, setCustomTheme] = React.useState<Theme | undefined>();
+    const [customThemeError, setCustomThemeError] = React.useState<string>("");
+
+    const hasCustomThemeBalance = (): boolean => {
+        if (!window.user) return false;
+        const tokenBase = Math.pow(
+            10,
+            window.backendCache?.config?.token_decimals || 2,
+        );
+        return (
+            window.user.balance + window.user.cold_balance >=
+            CUSTOM_THEME_MIN_TOKENS * tokenBase
+        );
+    };
 
     const updateData = (user: User) => {
         if (!user) return;
@@ -33,6 +48,11 @@ export const Settings = ({ invite }: { invite?: string }) => {
         setGovernance(user.governance.toString());
         setShowPostsInRealms(user.show_posts_in_realms.toString());
         setUserFilter(user.filters.noise);
+        if (user.settings.custom_theme) {
+            try {
+                setCustomTheme(JSON.parse(user.settings.custom_theme));
+            } catch (e) {}
+        }
     };
 
     React.useEffect(() => updateData(user), [user]);
@@ -88,6 +108,10 @@ export const Settings = ({ invite }: { invite?: string }) => {
             )
                 return;
         }
+        const settingsToSave = { ...settings };
+        if (settings.theme === "custom" && customTheme) {
+            settingsToSave.custom_theme = JSON.stringify(customTheme);
+        }
         const responses = await Promise.all([
             window.api.call<any>(
                 "update_user",
@@ -97,7 +121,7 @@ export const Settings = ({ invite }: { invite?: string }) => {
                 governance == "true",
                 showPostsInRealms == "true",
             ),
-            window.api.call<any>("update_user_settings", settings),
+            window.api.call<any>("update_user_settings", settingsToSave),
         ]);
         for (let i in responses) {
             const response = responses[i];
@@ -186,6 +210,27 @@ export const Settings = ({ invite }: { invite?: string }) => {
                     value={settings.theme}
                     className="bottom_spaced"
                     onChange={(event) => {
+                        const themeName = event.target.value;
+                        if (themeName === "custom") {
+                            if (!hasCustomThemeBalance()) {
+                                setCustomThemeError(
+                                    `Custom theme requires at least ${CUSTOM_THEME_MIN_TOKENS} ${window.backendCache.config.token_symbol} tokens`,
+                                );
+                                return;
+                            }
+                            setCustomThemeError("");
+                            if (!customTheme) {
+                                setCustomTheme({
+                                    text: "#EDF0EF",
+                                    background: "#000000",
+                                    code: "#FFFFFF",
+                                    clickable: "#FF6B47",
+                                    accent: "#75FBA5",
+                                });
+                            }
+                        } else {
+                            setCustomThemeError("");
+                        }
                         const name = setSetting("theme", event);
                         setTheme(name);
                     }}
@@ -196,7 +241,94 @@ export const Settings = ({ invite }: { invite?: string }) => {
                     <option value="dark">DARK</option>
                     <option value="light">LIGHT</option>
                     <option value="midnight">MIDNIGHT</option>
+                    <option value="custom">CUSTOM</option>
                 </select>
+                {customThemeError && (
+                    <div
+                        className="banner vertically_spaced"
+                        style={{ color: "red" }}
+                    >
+                        {customThemeError}
+                    </div>
+                )}
+                {settings.theme === "custom" &&
+                    hasCustomThemeBalance() &&
+                    customTheme && (
+                        <div className="dynamic_table vertically_spaced">
+                            {(
+                                [
+                                    "text",
+                                    "background",
+                                    "code",
+                                    "clickable",
+                                    "accent",
+                                ] as const
+                            ).map((key) => (
+                                <div className="db_cell" key={key}>
+                                    {key.toUpperCase()}
+                                    <input
+                                        type="color"
+                                        value={customTheme[key] || "#000000"}
+                                        onChange={(ev) =>
+                                            setCustomTheme({
+                                                ...customTheme,
+                                                [key]: ev.target.value,
+                                            })
+                                        }
+                                    />
+                                </div>
+                            ))}
+                            <div className="db_cell">
+                                X EMBEDS
+                                <div
+                                    className="vcentered top_half_spaced"
+                                    style={{ marginLeft: "-0.7em" }}
+                                >
+                                    <button
+                                        className={
+                                            settings.x_embed_theme !== "light"
+                                                ? "active"
+                                                : "unselected"
+                                        }
+                                        style={{ transform: "skew(-10deg)" }}
+                                        onClick={() =>
+                                            setSetting("x_embed_theme", {
+                                                target: { value: "dark" },
+                                            })
+                                        }
+                                    >
+                                        DARK
+                                    </button>
+                                    <button
+                                        className={
+                                            settings.x_embed_theme === "light"
+                                                ? "active"
+                                                : "unselected"
+                                        }
+                                        style={{ transform: "skew(-10deg)" }}
+                                        onClick={() =>
+                                            setSetting("x_embed_theme", {
+                                                target: { value: "light" },
+                                            })
+                                        }
+                                    >
+                                        LIGHT
+                                    </button>
+                                </div>
+                            </div>
+                        </div>
+                    )}
+                {settings.theme === "custom" &&
+                    hasCustomThemeBalance() &&
+                    customTheme && (
+                        <button
+                            className="active top_half_spaced"
+                            style={{ marginBottom: "2em" }}
+                            onClick={() => applyTheme(customTheme)}
+                        >
+                            PREVIEW
+                        </button>
+                    )}
                 {user && (
                     <>
                         <div className="bottom_half_spaced">

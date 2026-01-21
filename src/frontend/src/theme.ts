@@ -3,6 +3,8 @@ import template from "./style.css";
 import { currentRealm } from "./common";
 import { Theme } from "./types";
 
+export const CUSTOM_THEME_MIN_TOKENS = 1200;
+
 var shade = function (color: string, percent: number) {
     var num = parseInt(color.replace("#", ""), 16),
         amt = Math.round(2.55 * percent),
@@ -68,7 +70,7 @@ const themes: { [name: string]: Theme } = {
     },
 };
 
-const applyTheme = (palette: Theme) => {
+export const applyTheme = (palette: Theme) => {
     const effPalette: Theme = palette ? palette : themes["black"];
     effPalette.light_background =
         "#" + shade(effPalette.background, effPalette.light_factor || 3);
@@ -87,7 +89,38 @@ const applyTheme = (palette: Theme) => {
     if (element) element.setAttribute("content", effPalette.background);
 };
 
-export const setTheme = (name: string) => applyTheme(getTheme(name));
+const hasCustomThemeBalance = (): boolean => {
+    if (!window.user) return false;
+    const tokenBase = Math.pow(
+        10,
+        window.backendCache?.config?.token_decimals || 2,
+    );
+    return (
+        window.user.balance + window.user.cold_balance >=
+        CUSTOM_THEME_MIN_TOKENS * tokenBase
+    );
+};
+
+export const setTheme = (name: string) => {
+    if (name === "custom") {
+        if (!hasCustomThemeBalance()) {
+            applyTheme(themes["black"]);
+            return;
+        }
+        const customThemeJson = window.user?.settings?.custom_theme;
+        if (customThemeJson) {
+            try {
+                applyTheme(JSON.parse(customThemeJson));
+                return;
+            } catch (e) {
+                console.error("Failed to parse custom theme:", e);
+            }
+        }
+        applyTheme(themes["black"]);
+        return;
+    }
+    applyTheme(getTheme(name));
+};
 
 // If no realm is selected, set styling once.
 export const setUI = (force?: boolean) => {

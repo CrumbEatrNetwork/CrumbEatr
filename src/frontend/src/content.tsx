@@ -412,17 +412,21 @@ const Tweet = ({
         setStatus("loading");
         container.innerHTML = "";
 
-        const isDarkTheme = window.user?.settings?.theme
-            ? [
-                  "black",
-                  "dark",
-                  "calm",
-                  "classic",
-                  "midnight",
-                  "dracula",
-                  "abyss",
-              ].includes(window.user.settings.theme)
-            : true;
+        const userTheme = window.user?.settings?.theme;
+        const isDarkTheme =
+            userTheme === "custom"
+                ? window.user?.settings?.x_embed_theme !== "light"
+                : userTheme
+                  ? [
+                        "black",
+                        "dark",
+                        "calm",
+                        "classic",
+                        "midnight",
+                        "dracula",
+                        "abyss",
+                    ].includes(userTheme)
+                  : true;
 
         twttr.widgets
             .createTweet(tweetId, container, {
