@@ -153,7 +153,7 @@ Hence, the last `10%` of the supply will be minted at a ratio of `512:1`.
 
 Tokens are minted weekly, with each user receiving an amount equal to `1%` of the current supply if and only if one of the following conditions are met:
 
-- Their individual share is below `14%` of minted supply.
+- Their individual share is below `8%` of minted supply.
 - `2/3` of the total supply has been minted.
 
 Vesting tokens:

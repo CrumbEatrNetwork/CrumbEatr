@@ -1268,10 +1268,10 @@ impl State {
                 Some(balance) if *balance > 0 => {
                     // 1% of circulating supply is vesting.
                     let vested = (circulating_supply / 100).min(*balance);
-                    // We use 14% because 1% will vest and we want to stay below 15%.
-                    let cap = (circulating_supply * 14) / 100;
+                    // We use 8% because 1% will vest and we want to stay below 9%.
+                    let cap = (circulating_supply * 8) / 100;
                     // Vesting is allowed if the total voting power of the team member stays below
-                    // 15% of the current supply, or if 2/3 of total supply is minted.
+                    // 9% of the current supply, or if 2/3 of total supply is minted.
                     if total_balance <= cap || circulating_supply * 3 > CONFIG.maximum_supply * 2 {
                         *balance = balance.saturating_sub(vested);
                         Some((vested, *balance))
