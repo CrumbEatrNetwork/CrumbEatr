@@ -29,6 +29,9 @@ fn cache<'a>() -> &'a mut BTreeMap<PostId, Box<Post>> {
 
 pub type PostId = u64;
 
+/// Whitelisted image hosts exempt from external image charges (e.g. gif services)
+const FREE_IMAGE_HOSTS: &[&str] = &["tenor.com"];
+
 /// Count external images in markdown body (any http/https URL, not internal /blob/)
 /// Parses markdown image syntax: ![alt](url)
 pub fn count_external_images(body: &str) -> usize {
@@ -44,8 +47,10 @@ pub fn count_external_images(body: &str) -> usize {
             if let Some(paren_end) = remaining.find(')') {
                 let url = &remaining[..paren_end];
                 let url_lower = url.to_lowercase();
-                // Charge for any external URL (not internal /blob/)
-                if url_lower.starts_with("http://") || url_lower.starts_with("https://") {
+                // Charge for external URLs, except whitelisted hosts
+                if (url_lower.starts_with("http://") || url_lower.starts_with("https://"))
+                    && !FREE_IMAGE_HOSTS.iter().any(|host| url_lower.contains(host))
+                {
                     count += 1;
                 }
                 remaining = &remaining[paren_end + 1..];

@@ -615,8 +615,12 @@ const costs = async (value: string, poll: boolean) => {
     }
 
     const blobImages = (value.match(/\(\/blob\/.+\)/g) || []).length;
-    const externalImages = (value.match(/!\[.*?\]\(https?:\/\/[^)]+\)/g) || [])
-        .length;
+    const freeImageHosts = ["tenor.com"];
+    const externalImages = (
+        value.match(/!\[.*?\]\(https?:\/\/[^)]+\)/g) || []
+    ).filter(
+        (img) => !freeImageHosts.some((host) => img.includes(host)),
+    ).length;
     const { post_cost, blob_cost, poll_cost, external_image_cost } =
         window.backendCache.config;
     return (
