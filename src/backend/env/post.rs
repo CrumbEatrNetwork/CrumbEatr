@@ -29,6 +29,32 @@ fn cache<'a>() -> &'a mut BTreeMap<PostId, Box<Post>> {
 
 pub type PostId = u64;
 
+/// Count external images in markdown body (any http/https URL, not internal /blob/)
+/// Parses markdown image syntax: ![alt](url)
+pub fn count_external_images(body: &str) -> usize {
+    let mut count = 0;
+    let mut remaining = body;
+
+    while let Some(start) = remaining.find("![") {
+        remaining = &remaining[start + 2..];
+        // Find the ]( sequence
+        if let Some(bracket_end) = remaining.find("](") {
+            remaining = &remaining[bracket_end + 2..];
+            // Find the closing )
+            if let Some(paren_end) = remaining.find(')') {
+                let url = &remaining[..paren_end];
+                let url_lower = url.to_lowercase();
+                // Charge for any external URL (not internal /blob/)
+                if url_lower.starts_with("http://") || url_lower.starts_with("https://") {
+                    count += 1;
+                }
+                remaining = &remaining[paren_end + 1..];
+            }
+        }
+    }
+    count
+}
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Poll {
     pub options: Vec<String>,
@@ -534,7 +560,9 @@ impl Post {
             realm.clone(),
             (user_balance / token::base()).min(CONFIG.post_heat_token_balance_cap) as u32,
         );
-        let costs = post.costs(state, blobs.len());
+        let external_image_count = count_external_images(&post.body);
+        let costs = post.costs(state, blobs.len())
+            + external_image_count as Credits * CONFIG.external_image_cost;
         post.valid(blobs)?;
         let future_id = state.next_post_id;
         let is_comment = parent.is_some();

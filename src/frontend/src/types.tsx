@@ -301,6 +301,7 @@ declare global {
                 poll_revote_deadline_hours: number;
                 blob_cost: number;
                 poll_cost: number;
+                external_image_cost: number;
                 max_post_length: number;
                 max_blob_size_bytes: number;
                 name_change_cost: number;

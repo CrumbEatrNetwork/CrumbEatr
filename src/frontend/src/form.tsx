@@ -614,9 +614,18 @@ const costs = async (value: string, poll: boolean) => {
         tagCache = tags;
     }
 
-    const images = (value.match(/\(\/blob\/.+\)/g) || []).length;
-    const { post_cost, blob_cost, poll_cost } = window.backendCache.config;
-    return post_cost + tagCosts + images * blob_cost + (poll ? poll_cost : 0);
+    const blobImages = (value.match(/\(\/blob\/.+\)/g) || []).length;
+    const externalImages = (value.match(/!\[.*?\]\(https?:\/\/[^)]+\)/g) || [])
+        .length;
+    const { post_cost, blob_cost, poll_cost, external_image_cost } =
+        window.backendCache.config;
+    return (
+        post_cost +
+        tagCosts +
+        blobImages * blob_cost +
+        externalImages * external_image_cost +
+        (poll ? poll_cost : 0)
+    );
 };
 
 export const loadFile = (file: any): Promise<ArrayBuffer> => {

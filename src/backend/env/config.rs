@@ -90,6 +90,7 @@ pub struct Config {
     pub blob_cost: Credits,
     pub poll_cost: Credits,
     pub realm_cost: Credits,
+    pub external_image_cost: Credits,
 
     pub poll_revote_deadline_hours: u64,
 
@@ -275,6 +276,7 @@ pub const CONFIG: &Config = &Config {
     blob_cost: 20,
     poll_cost: 3,
     realm_cost: 1000,
+    external_image_cost: 10,
 
     poll_revote_deadline_hours: 4,
 
