@@ -1375,8 +1375,7 @@ impl State {
             };
             let mut items = Vec::default();
             for user in state.users.values_mut() {
-                let mut user_revenue = revenue.get(&user.id).copied().unwrap_or_default();
-                let _ = user.top_up_credits_from_revenue(&mut user_revenue, e8s_for_one_xdr);
+                let user_revenue = revenue.get(&user.id).copied().unwrap_or_default();
                 let user_reward = rewards.get(&user.id).copied().unwrap_or_default();
                 let e8s = match user_reward.checked_add(user_revenue) {
                     Some(0) | None => continue,
