@@ -226,6 +226,9 @@ impl User {
             self.bookmarks.retain(|id| id != &post_id);
             return false;
         }
+        if self.bookmarks.len() >= 10000 {
+            return false;
+        }
         self.bookmarks.push_front(post_id);
         self.notify_about_post("Added to your bookmarks", post_id);
         true
@@ -234,16 +237,22 @@ impl User {
     pub fn toggle_blacklist(&mut self, user_id: UserId) {
         if self.blacklist.contains(&user_id) {
             self.blacklist.remove(&user_id);
-        } else {
+        } else if self.blacklist.len() < 1000 {
             self.blacklist.insert(user_id);
         }
     }
 
     pub fn toggle_filter(&mut self, filter: String, value: String) -> Result<(), String> {
+        if value.len() > 100 {
+            return Err("filter value too long".into());
+        }
         match filter.as_str() {
             "user" => match value.parse() {
                 Err(_) => Err("cannot parse user id".to_string()),
                 Ok(id) => {
+                    if self.filters.users.len() >= 1000 && !self.filters.users.contains(&id) {
+                        return Err("too many filtered users".into());
+                    }
                     if !self.filters.users.remove(&id) {
                         self.filters.users.insert(id);
                         self.followees.remove(&id);
@@ -252,6 +261,12 @@ impl User {
                 }
             },
             "tag" => {
+                if value.len() > CONFIG.max_tag_length {
+                    return Err("tag too long".into());
+                }
+                if self.filters.tags.len() >= 1000 && !self.filters.tags.contains(&value) {
+                    return Err("too many filtered tags".into());
+                }
                 if !self.filters.tags.remove(&value) {
                     self.filters.tags.insert(value.clone());
                     self.feeds.retain(|feed| !feed.contains(&value));
@@ -259,6 +274,12 @@ impl User {
                 Ok(())
             }
             "realm" => {
+                if value.len() > CONFIG.max_realm_name {
+                    return Err("realm name too long".into());
+                }
+                if self.filters.realms.len() >= 100 && !self.filters.realms.contains(&value) {
+                    return Err("too many filtered realms".into());
+                }
                 if !self.filters.realms.remove(&value) {
                     self.filters.realms.insert(value);
                 }

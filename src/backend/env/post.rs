@@ -448,6 +448,14 @@ impl Post {
             }
             let user_id = user.id;
 
+            if patch.len() > CONFIG.max_post_length {
+                return Err("invalid edit patch".into());
+            }
+
+            if post.patches.len() >= 10 {
+                return Err("maximum edit history reached".into());
+            }
+
             post.tags = tags(CONFIG.max_tag_length, &body);
             post.body.clone_from(&body);
             post.valid(&blobs)?;

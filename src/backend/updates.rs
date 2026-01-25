@@ -611,6 +611,12 @@ fn toggle_blacklist() {
 fn toggle_filter() {
     mutate(|state| {
         let (filter, value): (String, String) = parse(&arg_data_raw());
+
+        // Validate realm exists before allowing filter
+        if filter == "realm" && !state.realms.contains_key(&value.to_uppercase()) {
+            return reply(Err::<(), String>("realm does not exist".into()));
+        }
+
         reply(if let Some(user) = state.principal_to_user_mut(caller()) {
             user.toggle_filter(filter, value)
         } else {
