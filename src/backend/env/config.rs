@@ -187,7 +187,7 @@ pub const CONFIG: &Config = &Config {
     individual_minting_threshold_percentage: 2,
     minting_threshold_percentage: 50,
 
-    active_user_share_for_minting_promille: 100,
+    active_user_share_for_minting_promille: 200,
 
     max_age_hot_post_days: 2,
 

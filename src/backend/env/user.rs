@@ -563,6 +563,62 @@ impl User {
         })
     }
 
+    /// Integer square root using Newton-Raphson method
+    fn isqrt(n: u128) -> u128 {
+        if n == 0 {
+            return 0;
+        }
+        let mut x = n;
+        let mut y = (x + 1) / 2;
+        while y < x {
+            x = y;
+            y = (x + n / x) / 2;
+        }
+        x
+    }
+
+    /// Calculates effective donation cap using RBC and DT
+    /// RBC: base_cap = 1200 * sqrt(user_balance / max_holder_balance)
+    /// DT: tier_bonus = floor((balance - 1200) / 1200) * 200
+    fn calculate_effective_cap(&self, state: &State) -> Token {
+        let base = token::base();
+        let standard_cap = CONFIG.max_spendable_tokens;
+
+        // Users 0 and 2 get standard cap
+        if self.id == 0 || self.id == 2 {
+            return standard_cap;
+        }
+
+        let max_holder = state.max_holder_tokens;
+        let user_balance = self.total_balance();
+
+        if max_holder == 0 {
+            return standard_cap;
+        }
+
+        // RBC calculation with precision scaling
+        const PRECISION_SCALE: u128 = 1_000_000;
+        let scaled_numerator = (user_balance as u128)
+            .saturating_mul(PRECISION_SCALE)
+            .saturating_mul(PRECISION_SCALE);
+        let scaled_ratio = scaled_numerator / (max_holder as u128);
+        let sqrt_scaled = Self::isqrt(scaled_ratio);
+        let base_cap_u128 = (standard_cap as u128).saturating_mul(sqrt_scaled) / PRECISION_SCALE;
+        debug_assert!(base_cap_u128 <= u64::MAX as u128, "RBC base_cap overflow");
+        let base_cap = base_cap_u128 as Token;
+
+        // DT: Tier bonus
+        let balance_in_tokens = user_balance / base;
+        let tier_bonus = if balance_in_tokens > 1200 {
+            let tiers = (balance_in_tokens - 1200) / 1200;
+            tiers.saturating_mul(200).saturating_mul(base)
+        } else {
+            0
+        };
+
+        base_cap.saturating_add(tier_bonus)
+    }
+
     pub fn mintable_tokens(
         &self,
         state: &State,
@@ -577,13 +633,13 @@ impl User {
         let karma_donated_total: Credits = self.karma_donations.values().sum();
         // we can donate only min(balance/ratio, donated_karma/ratio);
         let donated_karma = karma_donated_total * base;
+        // Calculate effective cap using RBC and DT
+        let effective_cap = self.calculate_effective_cap(state);
         let spendable_tokens = if boostraping_mode {
             // During the bootstrap period, use karma and not balances
             donated_karma
         } else {
-            self.total_balance()
-                .min(donated_karma)
-                .min(CONFIG.max_spendable_tokens)
+            self.total_balance().min(donated_karma).min(effective_cap)
         } / ratio;
         let spendable_tokens_per_user = spendable_tokens / user_shares;
 
@@ -881,5 +937,286 @@ mod tests {
         assert!(u.change_credits(156, CreditsDelta::Minus, "").is_err());
         assert!(u.change_credits(155, CreditsDelta::Minus, "").is_ok());
         assert_eq!(u.credits(), 0);
+    }
+
+    #[test]
+    fn test_isqrt() {
+        // Test basic cases
+        assert_eq!(User::isqrt(0), 0);
+        assert_eq!(User::isqrt(1), 1);
+        assert_eq!(User::isqrt(4), 2);
+        assert_eq!(User::isqrt(9), 3);
+        assert_eq!(User::isqrt(16), 4);
+        assert_eq!(User::isqrt(100), 10);
+        assert_eq!(User::isqrt(10000), 100);
+        assert_eq!(User::isqrt(1000000), 1000);
+
+        // Test non-perfect squares (should floor)
+        assert_eq!(User::isqrt(2), 1);
+        assert_eq!(User::isqrt(3), 1);
+        assert_eq!(User::isqrt(5), 2);
+        assert_eq!(User::isqrt(99), 9);
+        assert_eq!(User::isqrt(101), 10);
+
+        // Test large numbers
+        assert_eq!(User::isqrt(1_000_000_000_000), 1_000_000);
+    }
+
+    #[test]
+    fn test_calculate_effective_cap_equal_to_max_holder() {
+        let state = &mut State::default();
+        let user_id = create_user(state, pr(1));
+        insert_balance(state, pr(1), 1000000); // 10,000 tokens (base=100)
+        state.max_holder_tokens = 1000000; // same as user
+
+        let user = state.users.get(&user_id).unwrap();
+        let cap = user.calculate_effective_cap(state);
+
+        // sqrt(1) = 1, so cap should equal standard cap
+        assert_eq!(cap, CONFIG.max_spendable_tokens);
+    }
+
+    #[test]
+    fn test_calculate_effective_cap_quarter_of_max_holder() {
+        let state = &mut State::default();
+        // Create dummy users to get past IDs 0, 1, 2 (which are excluded)
+        create_user(state, pr(0));
+        create_user(state, pr(1));
+        create_user(state, pr(2));
+        let user_id = create_user(state, pr(3)); // This will be ID 3
+                                                 // Use 300 and 1200 tokens to avoid tier bonuses (both at or below 1200)
+        insert_balance(state, pr(3), 30000); // 300 tokens (base=100)
+        state.max_holder_tokens = 120000; // 1200 tokens
+
+        let user = state.users.get(&user_id).unwrap();
+        let cap = user.calculate_effective_cap(state);
+
+        // sqrt(300/1200) = sqrt(0.25) = 0.5, so cap should be half of standard
+        assert_eq!(cap, CONFIG.max_spendable_tokens / 2);
+    }
+
+    #[test]
+    fn test_calculate_effective_cap_one_percent_of_max_holder() {
+        let state = &mut State::default();
+        // Create dummy users to get past IDs 0, 1, 2
+        create_user(state, pr(0));
+        create_user(state, pr(1));
+        create_user(state, pr(2));
+        let user_id = create_user(state, pr(3));
+        insert_balance(state, pr(3), 10000); // 100 tokens
+        state.max_holder_tokens = 1000000; // 10,000 tokens
+
+        let user = state.users.get(&user_id).unwrap();
+        let cap = user.calculate_effective_cap(state);
+
+        // sqrt(0.01) = 0.1, so cap should be 10% of standard
+        assert_eq!(cap, CONFIG.max_spendable_tokens / 10);
+    }
+
+    #[test]
+    fn test_calculate_effective_cap_zero_balance() {
+        let state = &mut State::default();
+        // Create dummy users to get past IDs 0, 1, 2
+        create_user(state, pr(0));
+        create_user(state, pr(1));
+        create_user(state, pr(2));
+        let user_id = create_user(state, pr(3));
+        // User has 0 tokens
+        state.max_holder_tokens = 1000000;
+
+        let user = state.users.get(&user_id).unwrap();
+        let cap = user.calculate_effective_cap(state);
+
+        // sqrt(0) = 0, so cap should be 0
+        assert_eq!(cap, 0);
+    }
+
+    #[test]
+    fn test_calculate_effective_cap_zero_max_holder_fallback() {
+        let state = &mut State::default();
+        let user_id = create_user(state, pr(1));
+        insert_balance(state, pr(1), 100000);
+        state.max_holder_tokens = 0; // Edge case: no max holder
+
+        let user = state.users.get(&user_id).unwrap();
+        let cap = user.calculate_effective_cap(state);
+
+        // Should fallback to standard cap
+        assert_eq!(cap, CONFIG.max_spendable_tokens);
+    }
+
+    #[test]
+    fn test_calculate_effective_cap_users_0_and_2_get_standard() {
+        let state = &mut State::default();
+
+        // Create users 0 and 2 specifically
+        state
+            .new_user(pr(0), 0, "user0".to_string(), Some(1000))
+            .unwrap();
+        state
+            .new_user(pr(1), 0, "user1".to_string(), Some(1000))
+            .unwrap();
+        state
+            .new_user(pr(2), 0, "user2".to_string(), Some(1000))
+            .unwrap();
+
+        // Give them small balances
+        insert_balance(state, pr(0), 1000); // tiny balance
+        insert_balance(state, pr(2), 1000); // tiny balance
+        state.max_holder_tokens = 10000000; // huge max holder
+
+        // Users 0 and 2 should get standard cap regardless of balance
+        let user0 = state.users.get(&0).unwrap();
+        let user2 = state.users.get(&2).unwrap();
+
+        assert_eq!(
+            user0.calculate_effective_cap(state),
+            CONFIG.max_spendable_tokens
+        );
+        assert_eq!(
+            user2.calculate_effective_cap(state),
+            CONFIG.max_spendable_tokens
+        );
+    }
+
+    #[test]
+    fn test_calculate_effective_cap_with_tier_bonus() {
+        let state = &mut State::default();
+        // Create dummy users to get past IDs 0, 1, 2
+        create_user(state, pr(0));
+        create_user(state, pr(1));
+        create_user(state, pr(2));
+        let user_id = create_user(state, pr(3));
+        let base = crate::env::token::base();
+
+        // User has 3600 tokens (3 tiers above 1200)
+        insert_balance(state, pr(3), 3600 * base);
+        state.max_holder_tokens = 3600 * base; // They are max holder
+
+        let user = state.users.get(&user_id).unwrap();
+        let cap = user.calculate_effective_cap(state);
+
+        // Base cap = standard (sqrt(1) = 1)
+        // Tier bonus = floor((3600 - 1200) / 1200) * 200 = 2 * 200 = 400 tokens
+        let expected = CONFIG.max_spendable_tokens + (400 * base);
+        assert_eq!(cap, expected);
+    }
+
+    #[test]
+    fn test_calculate_effective_cap_no_tier_bonus_below_1200() {
+        let state = &mut State::default();
+        let user_id = create_user(state, pr(1));
+        let base = crate::env::token::base();
+
+        // User has exactly 1200 tokens (no tier bonus)
+        insert_balance(state, pr(1), 1200 * base);
+        state.max_holder_tokens = 1200 * base;
+
+        let user = state.users.get(&user_id).unwrap();
+        let cap = user.calculate_effective_cap(state);
+
+        // No tier bonus at exactly 1200
+        assert_eq!(cap, CONFIG.max_spendable_tokens);
+    }
+
+    #[test]
+    fn test_update_max_holder_excludes_users_0_and_2() {
+        let state = &mut State::default();
+
+        // Create users 0, 1, 2, 3
+        state
+            .new_user(pr(0), 0, "user0".to_string(), Some(1000))
+            .unwrap();
+        state
+            .new_user(pr(1), 0, "user1".to_string(), Some(1000))
+            .unwrap();
+        state
+            .new_user(pr(2), 0, "user2".to_string(), Some(1000))
+            .unwrap();
+        state
+            .new_user(pr(3), 0, "user3".to_string(), Some(1000))
+            .unwrap();
+
+        // User 0 has most tokens but should be excluded
+        insert_balance(state, pr(0), 10000000);
+        // User 2 has second most but should also be excluded
+        insert_balance(state, pr(2), 5000000);
+        // User 1 has third most and should be the max holder
+        insert_balance(state, pr(1), 1000000);
+        // User 3 has least
+        insert_balance(state, pr(3), 500000);
+
+        state.update_max_holder();
+
+        // Max holder should be user 1's balance (1000000), not user 0 or 2
+        assert_eq!(state.max_holder_tokens, 1000000);
+    }
+
+    #[test]
+    fn test_mintable_tokens_with_effective_cap() {
+        let state = &mut State::default();
+        // Create dummy users to get past IDs 0, 1, 2
+        create_user(state, pr(0));
+        create_user(state, pr(1));
+        create_user(state, pr(2));
+        let donor_id = create_user(state, pr(3)); // ID 3
+        let recipient_id = create_user(state, pr(4)); // ID 4
+        let base = crate::env::token::base();
+
+        // Set up max holder with large balance
+        insert_balance(state, pr(255), 48000000); // 480,000 tokens
+        state.max_holder_tokens = 48000000;
+
+        // Donor has 25% of max holder = 120,000 tokens
+        // sqrt(0.25) = 0.5, base_cap = 6000000
+        // tier_bonus = floor((120000 - 1200) / 1200) * 200 = 99 * 200 = 19800 tokens = 1980000
+        // total effective_cap = 6000000 + 1980000 = 7980000
+        // Donor balance (12000000) > effective_cap (7980000), so cap-limited
+        insert_balance(state, pr(3), 12000000); // 120,000 tokens
+
+        // Give donor lots of karma to donate (more than cap)
+        let donor = state.users.get_mut(&donor_id).unwrap();
+        donor.karma_donations.insert(recipient_id, 100000000);
+
+        let mintable = state
+            .users
+            .get(&donor_id)
+            .unwrap()
+            .mintable_tokens(state, 1, false)
+            .collect::<BTreeMap<_, _>>();
+
+        // Effective cap = 7980000
+        let ratio = state.minting_ratio();
+        let expected_cap = 6000000 + (99 * 200 * base); // base_cap + tier_bonus
+        let expected = expected_cap / ratio;
+        assert_eq!(mintable.get(&recipient_id).unwrap(), &expected);
+    }
+
+    #[test]
+    fn test_mintable_tokens_zero_cap_for_zero_balance() {
+        let state = &mut State::default();
+        let donor_id = create_user(state, pr(1));
+        let recipient_id = create_user(state, pr(2));
+
+        // Set up max holder
+        insert_balance(state, pr(255), 20000000);
+        state.max_holder_tokens = 20000000;
+
+        // Donor has 0 tokens (effective cap = 0)
+        // Don't insert any balance for donor
+
+        // Give donor karma to donate
+        let donor = state.users.get_mut(&donor_id).unwrap();
+        donor.karma_donations.insert(recipient_id, 10000);
+
+        let mintable = state
+            .users
+            .get(&donor_id)
+            .unwrap()
+            .mintable_tokens(state, 1, false)
+            .collect::<BTreeMap<_, _>>();
+
+        // With 0 balance, effective cap is 0, so nothing should be minted
+        assert!(mintable.is_empty() || *mintable.get(&recipient_id).unwrap_or(&0) == 0);
     }
 }

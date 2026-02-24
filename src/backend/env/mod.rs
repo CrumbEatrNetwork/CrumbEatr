@@ -87,6 +87,7 @@ pub struct Stats {
     fees_burned: Token,
     volume_day: Token,
     volume_week: Token,
+    max_holder_tokens: Token,
 }
 
 pub type RealmId = String;
@@ -175,6 +176,11 @@ pub struct State {
 
     #[serde(skip)]
     pub balances: HashMap<Account, Token>,
+
+    /// Cached maximum token balance (excluding users 0 and 2)
+    /// Updated hourly for RBC (Relative Base Cap) calculations
+    #[serde(skip)]
+    pub max_holder_tokens: Token,
 
     #[serde(default)]
     pub allowances: HashMap<(Account, Account), token::AllowanceData>,
@@ -572,6 +578,10 @@ impl State {
                         .unwrap_or_default();
                 }
                 self.balances = balances;
+
+                // Initialize max holder cache for RBC calculations
+                // Must be after balance sync so total_balance() returns correct values
+                self.update_max_holder();
             }
             Err(err) => self
                 .logger
@@ -1157,6 +1167,24 @@ impl State {
         1 << factor
     }
 
+    /// Updates the cached max holder balance for RBC calculations
+    /// Excludes users 0 and 2 (founders with vesting tokens)
+    pub fn update_max_holder(&mut self) {
+        self.max_holder_tokens = self
+            .users
+            .iter()
+            .filter(|(id, _)| **id != 0 && **id != 2)
+            .map(|(_, user)| user.total_balance())
+            .max()
+            .unwrap_or(0);
+
+        self.logger.info(format!(
+            "Max holder tokens updated: {} ({})",
+            self.max_holder_tokens,
+            self.max_holder_tokens / token::base()
+        ));
+    }
+
     pub fn tokens_to_mint(&self) -> BTreeMap<UserId, Token> {
         let num_active_users = self
             .users
@@ -1528,7 +1556,10 @@ impl State {
                     .error(format!("couldn't archive cold data: {:?}", err));
             }
 
-            state.conclude_polls(now)
+            state.conclude_polls(now);
+
+            // Update max holder cache for RBC calculations
+            state.update_max_holder();
         });
 
         State::fetch_xdr_rate().await;
@@ -2270,6 +2301,7 @@ impl State {
                 .iter()
                 .map(|(id, size)| (id.to_string(), *size))
                 .collect(),
+            max_holder_tokens: self.max_holder_tokens,
         }
     }
 

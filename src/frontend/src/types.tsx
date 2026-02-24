@@ -287,6 +287,7 @@ declare global {
                 last_upgrade: number;
                 buckets: [string, number][];
                 arbiters: UserId[];
+                max_holder_tokens: number;
             };
             config: {
                 user_report_validity_days: number;
