@@ -1177,12 +1177,6 @@ impl State {
             .map(|(_, user)| user.total_balance())
             .max()
             .unwrap_or(0);
-
-        self.logger.info(format!(
-            "Max holder tokens updated: {} ({})",
-            self.max_holder_tokens,
-            self.max_holder_tokens / token::base()
-        ));
     }
 
     pub fn tokens_to_mint(&self) -> BTreeMap<UserId, Token> {
