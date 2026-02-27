@@ -577,9 +577,24 @@ impl User {
         x
     }
 
-    /// Calculates effective donation cap using RBC and DT
-    /// RBC: base_cap = 1200 * sqrt(user_balance / max_holder_balance)
-    /// DT: tier_bonus = floor((balance - 1200) / 1200) * 200
+    /// Integer cube root using Newton-Raphson method
+    fn icbrt(n: u128) -> u128 {
+        if n == 0 {
+            return 0;
+        }
+        let mut x = n;
+        // Use n/x/x instead of n/(x*x) to avoid overflow on first iterations
+        let mut y = (2 * x + n / x / x) / 3;
+        while y < x {
+            x = y;
+            y = (2 * x + n / x / x) / 3;
+        }
+        x
+    }
+
+    /// Calculates effective donation cap using RBC and DMT
+    /// RBC: base_cap = 1200 * sixth_root(user_balance / max_holder_balance)
+    /// DMT: tier_bonus = floor((balance - 1200) / 1200) * 200
     fn calculate_effective_cap(&self, state: &State) -> Token {
         let base = token::base();
         let standard_cap = CONFIG.max_spendable_tokens;
@@ -597,13 +612,16 @@ impl User {
         }
 
         // RBC calculation with precision scaling
+        // 6th root = sqrt(cbrt(x)), using 10^12 scaling
+        // cbrt(10^12) = 10^4, sqrt(10^4) = 10^2 = 100
         const PRECISION_SCALE: u128 = 1_000_000;
         let scaled_numerator = (user_balance as u128)
             .saturating_mul(PRECISION_SCALE)
             .saturating_mul(PRECISION_SCALE);
         let scaled_ratio = scaled_numerator / (max_holder as u128);
-        let sqrt_scaled = Self::isqrt(scaled_ratio);
-        let base_cap_u128 = (standard_cap as u128).saturating_mul(sqrt_scaled) / PRECISION_SCALE;
+        let cbrt_scaled = Self::icbrt(scaled_ratio);
+        let sixth_root_scaled = Self::isqrt(cbrt_scaled);
+        let base_cap_u128 = (standard_cap as u128).saturating_mul(sixth_root_scaled) / 100;
         debug_assert!(base_cap_u128 <= u64::MAX as u128, "RBC base_cap overflow");
         let base_cap = base_cap_u128 as Token;
 
@@ -963,6 +981,35 @@ mod tests {
     }
 
     #[test]
+    fn test_icbrt() {
+        // Test basic cases
+        assert_eq!(User::icbrt(0), 0);
+        assert_eq!(User::icbrt(1), 1);
+        assert_eq!(User::icbrt(8), 2);
+        assert_eq!(User::icbrt(27), 3);
+        assert_eq!(User::icbrt(64), 4);
+        assert_eq!(User::icbrt(125), 5);
+        assert_eq!(User::icbrt(1000), 10);
+        assert_eq!(User::icbrt(1000000), 100);
+
+        // Test non-perfect cubes (should floor)
+        assert_eq!(User::icbrt(2), 1);
+        assert_eq!(User::icbrt(7), 1);
+        assert_eq!(User::icbrt(9), 2);
+        assert_eq!(User::icbrt(26), 2);
+        assert_eq!(User::icbrt(28), 3);
+        assert_eq!(User::icbrt(999), 9);
+        assert_eq!(User::icbrt(1001), 10);
+
+        // Test large numbers
+        assert_eq!(User::icbrt(1_000_000_000_000), 10_000);
+
+        // Test very large numbers (max scaled_ratio is ~10^22)
+        // This tests the overflow-safe n/x/x approach
+        assert_eq!(User::icbrt(10_000_000_000_000_000_000_000), 21544346); // cbrt(10^22)
+    }
+
+    #[test]
     fn test_calculate_effective_cap_equal_to_max_holder() {
         let state = &mut State::default();
         let user_id = create_user(state, pr(1));
@@ -972,45 +1019,47 @@ mod tests {
         let user = state.users.get(&user_id).unwrap();
         let cap = user.calculate_effective_cap(state);
 
-        // sqrt(1) = 1, so cap should equal standard cap
+        // sixth_root(1) = 1, so cap should equal standard cap
         assert_eq!(cap, CONFIG.max_spendable_tokens);
     }
 
     #[test]
-    fn test_calculate_effective_cap_quarter_of_max_holder() {
+    fn test_calculate_effective_cap_one_sixty_fourth_of_max_holder() {
         let state = &mut State::default();
         // Create dummy users to get past IDs 0, 1, 2 (which are excluded)
         create_user(state, pr(0));
         create_user(state, pr(1));
         create_user(state, pr(2));
-        let user_id = create_user(state, pr(3)); // This will be ID 3
-                                                 // Use 300 and 1200 tokens to avoid tier bonuses (both at or below 1200)
-        insert_balance(state, pr(3), 30000); // 300 tokens (base=100)
-        state.max_holder_tokens = 120000; // 1200 tokens
+        // Use 1/64 ratio: 100 tokens vs 6400 tokens (both at or below 1200 threshold)
+        let user_id = create_user(state, pr(3));
+        insert_balance(state, pr(3), 10000); // 100 tokens (base=100)
+        state.max_holder_tokens = 640000; // 6400 tokens
 
         let user = state.users.get(&user_id).unwrap();
         let cap = user.calculate_effective_cap(state);
 
-        // sqrt(300/1200) = sqrt(0.25) = 0.5, so cap should be half of standard
+        // sixth_root(1/64) = sixth_root(1/2^6) = 1/2, so cap should be half of standard
         assert_eq!(cap, CONFIG.max_spendable_tokens / 2);
     }
 
     #[test]
-    fn test_calculate_effective_cap_one_percent_of_max_holder() {
+    fn test_calculate_effective_cap_one_4096th_of_max_holder() {
         let state = &mut State::default();
         // Create dummy users to get past IDs 0, 1, 2
         create_user(state, pr(0));
         create_user(state, pr(1));
         create_user(state, pr(2));
         let user_id = create_user(state, pr(3));
-        insert_balance(state, pr(3), 10000); // 100 tokens
-        state.max_holder_tokens = 1000000; // 10,000 tokens
+        // Use 1/4096 ratio: 10 tokens vs 40960 tokens
+        // 4096 = 2^12, so sixth_root(1/4096) = 1/2^2 = 1/4
+        insert_balance(state, pr(3), 1000); // 10 tokens
+        state.max_holder_tokens = 4096000; // 40960 tokens
 
         let user = state.users.get(&user_id).unwrap();
         let cap = user.calculate_effective_cap(state);
 
-        // sqrt(0.01) = 0.1, so cap should be 10% of standard
-        assert_eq!(cap, CONFIG.max_spendable_tokens / 10);
+        // sixth_root(1/4096) = 1/4, so cap should be quarter of standard
+        assert_eq!(cap, CONFIG.max_spendable_tokens / 4);
     }
 
     #[test]
@@ -1027,7 +1076,7 @@ mod tests {
         let user = state.users.get(&user_id).unwrap();
         let cap = user.calculate_effective_cap(state);
 
-        // sqrt(0) = 0, so cap should be 0
+        // sixth_root(0) = 0, so cap should be 0
         assert_eq!(cap, 0);
     }
 
@@ -1096,7 +1145,7 @@ mod tests {
         let user = state.users.get(&user_id).unwrap();
         let cap = user.calculate_effective_cap(state);
 
-        // Base cap = standard (sqrt(1) = 1)
+        // Base cap = standard (sixth_root(1) = 1)
         // Tier bonus = floor((3600 - 1200) / 1200) * 200 = 2 * 200 = 400 tokens
         let expected = CONFIG.max_spendable_tokens + (400 * base);
         assert_eq!(cap, expected);
@@ -1167,11 +1216,12 @@ mod tests {
         insert_balance(state, pr(255), 48000000); // 480,000 tokens
         state.max_holder_tokens = 48000000;
 
-        // Donor has 25% of max holder = 120,000 tokens
-        // sqrt(0.25) = 0.5, base_cap = 6000000
-        // tier_bonus = floor((120000 - 1200) / 1200) * 200 = 99 * 200 = 19800 tokens = 1980000
-        // total effective_cap = 6000000 + 1980000 = 7980000
-        // Donor balance (12000000) > effective_cap (7980000), so cap-limited
+        // Donor has 25% of max holder = 120,000 tokens (12,000,000 raw)
+        // sixth_root(0.25): cbrt(250B)=6299, sqrt(6299)=79
+        // base_cap = 12,000,000 * 79 / 100 = 9,480,000
+        // tier_bonus = floor((120000 - 1200) / 1200) * 200 = 99 * 200 = 19800 tokens = 1,980,000 raw
+        // total effective_cap = 9,480,000 + 1,980,000 = 11,460,000
+        // Donor balance (12,000,000) > effective_cap (11,460,000), so cap-limited
         insert_balance(state, pr(3), 12000000); // 120,000 tokens
 
         // Give donor lots of karma to donate (more than cap)
@@ -1185,9 +1235,9 @@ mod tests {
             .mintable_tokens(state, 1, false)
             .collect::<BTreeMap<_, _>>();
 
-        // Effective cap = 7980000
+        // Effective cap = 11,460,000 (6th root is gentler than sqrt)
         let ratio = state.minting_ratio();
-        let expected_cap = 6000000 + (99 * 200 * base); // base_cap + tier_bonus
+        let expected_cap = 9480000 + (99 * 200 * base); // base_cap + tier_bonus
         let expected = expected_cap / ratio;
         assert_eq!(mintable.get(&recipient_id).unwrap(), &expected);
     }
