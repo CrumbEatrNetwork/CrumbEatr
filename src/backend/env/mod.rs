@@ -1768,34 +1768,25 @@ impl State {
             state.distribute_realm_revenue(now);
         });
 
-        // We only mint and distribute if no open proposals exists
-        if read(|state| state.proposals.iter().all(|p| p.status != Status::Open)) {
-            let (rewards, revenues, e8s_for_one_xdr) = mutate(|state| {
-                state.minting_mode = true;
-                state.mint();
-                state.minting_mode = false;
-                (
-                    state.collect_new_rewards(),
-                    state.collect_revenue(time(), state.e8s_for_one_xdr),
-                    state.e8s_for_one_xdr,
-                )
-            });
-            State::distribute_icp(e8s_for_one_xdr, rewards, revenues).await;
-            mutate(|state| {
-                for summary in &state.distribution_reports {
-                    state.logger.info(format!(
-                        "{}: {} [[details](#/distribution)]",
-                        summary.title, summary.description
-                    ));
-                }
-            });
-        } else {
-            mutate(|state| {
-                state
-                    .logger
-                    .info("Skipping minting & distributions due to open proposals")
-            });
-        }
+        let (rewards, revenues, e8s_for_one_xdr) = mutate(|state| {
+            state.minting_mode = true;
+            state.mint();
+            state.minting_mode = false;
+            (
+                state.collect_new_rewards(),
+                state.collect_revenue(time(), state.e8s_for_one_xdr),
+                state.e8s_for_one_xdr,
+            )
+        });
+        State::distribute_icp(e8s_for_one_xdr, rewards, revenues).await;
+        mutate(|state| {
+            for summary in &state.distribution_reports {
+                state.logger.info(format!(
+                    "{}: {} [[details](#/distribution)]",
+                    summary.title, summary.description
+                ));
+            }
+        });
 
         mutate(|state| {
             state.clean_up(now);

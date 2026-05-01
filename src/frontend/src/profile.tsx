@@ -621,7 +621,8 @@ const DevNominationUI = ({ profile }: { profile: User }) => {
 export const getLabels = (profile: User) => {
     const labels = [];
     // Account created before end of 2022
-    if (Number(profile.timestamp) < 1672500000000000000) {
+    // Account created before end of 2025
+    if (Number(profile.timestamp) < 1735689600000000000) {
         labels.push(["OG", "PaleVioletRed"]);
     }
     if (profile.arbiter) {
