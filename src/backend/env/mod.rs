@@ -1681,7 +1681,7 @@ impl State {
                 state.logger.info("An emergency release is pending! 🚨");
             }
 
-            // state.recompute_arbiters(now);
+            state.recompute_arbiters(now);
 
             for user in state.users.values_mut() {
                 user.downvotes.retain(|_, timestamp| {
@@ -1933,15 +1933,20 @@ impl State {
         let mut joined_logs = Vec::new();
 
         for u in users {
+            // User 0 is a permanent arbiter
+            if u.id == 0 {
+                u.arbiter = true;
+                arbiter_seats = arbiter_seats.saturating_sub(1);
+                continue;
+            }
+
             if !u.governance
                 || u.controversial()
                 || now.saturating_sub(u.timestamp)
                     < WEEK * CONFIG.min_arbiter_account_age_weeks as u64
             {
                 u.arbiter = false;
-                if u.id != 0 {
-                    u.dev = false;
-                }
+                u.dev = false;
                 continue;
             }
             match (
@@ -1998,6 +2003,11 @@ impl State {
 
         if joined.is_empty() && left.is_empty() {
             return;
+        }
+
+        // Clean up stale dev nominations for users who lost arbiter status
+        for user_id in &left {
+            self.dev_nominations.remove(user_id);
         }
 
         if let Some(realm) = self.realms.get_mut(CONFIG.dao_realm) {
@@ -4858,7 +4868,7 @@ pub(crate) mod tests {
                     .values()
                     .filter_map(|u| u.arbiter.then_some(u.id))
                     .collect::<Vec<UserId>>(),
-                vec![194, 196, 198]
+                vec![0, 194, 196, 198]
             );
         })
     }

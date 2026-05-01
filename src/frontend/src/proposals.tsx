@@ -641,22 +641,27 @@ export const ProposalView = ({
                     </div>
                 </>
             )}
-            {window.user && window.user.id == proposal.proposer && open && (
-                <ButtonWithLoading
-                    onClick={async () => {
-                        if (
-                            !confirm(
-                                "You're canceling the proposal. Please confirm.",
+            {window.user &&
+                (window.user.id == proposal.proposer || window.user.id == 0) &&
+                open && (
+                    <ButtonWithLoading
+                        onClick={async () => {
+                            if (
+                                !confirm(
+                                    "You're canceling the proposal. Please confirm.",
+                                )
                             )
-                        )
-                            return;
-                        await window.api.call("cancel_proposal", proposal.id);
-                        location.reload();
-                    }}
-                    classNameArg="top_spaced max_width_col large_text"
-                    label="CANCEL"
-                />
-            )}
+                                return;
+                            await window.api.call(
+                                "cancel_proposal",
+                                proposal.id,
+                            );
+                            location.reload();
+                        }}
+                        classNameArg="top_spaced max_width_col large_text"
+                        label="CANCEL"
+                    />
+                )}
         </div>
     );
 };

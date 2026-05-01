@@ -595,9 +595,7 @@ const DevNominationUI = ({ profile }: { profile: User }) => {
                     label="REVOKE DEV STATUS"
                     onClick={async () => {
                         if (
-                            !confirm(
-                                `Revoke dev status from @${profile.name}?`,
-                            )
+                            !confirm(`Revoke dev status from @${profile.name}?`)
                         )
                             return;
                         const result = await window.api.call<any>(
@@ -620,9 +618,8 @@ const DevNominationUI = ({ profile }: { profile: User }) => {
 
 export const getLabels = (profile: User) => {
     const labels = [];
-    // Account created before end of 2022
-    // Account created before end of 2025
-    if (Number(profile.timestamp) < 1735689600000000000) {
+    // Account created before end of 2025 (Jan 1, 2026 00:00:00 UTC in nanoseconds)
+    if (Number(profile.timestamp) < 1767225600000000000) {
         labels.push(["OG", "PaleVioletRed"]);
     }
     if (profile.arbiter) {
