@@ -199,6 +199,7 @@ export type User = {
     report?: Report;
     post_reports: { [id: PostId]: bigint };
     arbiter: boolean;
+    dev: boolean;
     followees: UserId[];
     followers: UserId[];
     feeds: string[][];
@@ -227,6 +228,14 @@ export type Report = {
     rejected_by: UserId[];
     closed: boolean;
     timestamp: bigint;
+};
+
+export type DevNomination = {
+    target: UserId;
+    nominated_by: UserId;
+    approved_by: UserId[];
+    rejected_by: UserId[];
+    timestamp: number;
 };
 
 export type Theme = { [name: string]: any };

@@ -156,6 +156,16 @@ pub struct Summary {
     items: Vec<String>,
 }
 
+/// Pending dev nomination — devs vote on a user's profile to grant dev status.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct DevNomination {
+    pub target: UserId,
+    pub nominated_by: UserId,
+    pub approved_by: Vec<UserId>,
+    pub rejected_by: Vec<UserId>,
+    pub timestamp: Time,
+}
+
 #[derive(Default, Serialize, Deserialize)]
 pub struct State {
     pub burned_cycles: i64,
@@ -235,6 +245,10 @@ pub struct State {
     migrations: BTreeSet<UserId>,
 
     pub posts_with_tags: Vec<PostId>,
+
+    /// Pending dev nominations (target_user_id -> nomination).
+    #[serde(default)]
+    pub dev_nominations: HashMap<UserId, DevNomination>,
 
     // Indicates whether the end of the stable memory contains a valid heap snapshot.
     #[serde(skip)]
@@ -674,6 +688,160 @@ impl State {
         user.realms.push(name.clone());
         user.filters.realms.remove(&name);
         true
+    }
+
+    // ========================================================================
+    // Dev role management
+    // ========================================================================
+
+    /// Nominate an arbiter for dev status. The nominator's vote counts as
+    /// the first approval. If the nominator is the only dev, the nomination
+    /// passes immediately (1/1 = 100%).
+    pub fn nominate_dev(
+        &mut self,
+        caller: Principal,
+        target_id: UserId,
+        now: Time,
+    ) -> Result<(), String> {
+        let caller_user = self.principal_to_user(caller).ok_or("user not found")?;
+        if !caller_user.arbiter || !caller_user.dev {
+            return Err("only devs can nominate".into());
+        }
+        let caller_id = caller_user.id;
+
+        let target = self.users.get(&target_id).ok_or("target user not found")?;
+        if !target.arbiter {
+            return Err("target must be an arbiter".into());
+        }
+        if target.dev {
+            return Err("target is already a dev".into());
+        }
+        if self.dev_nominations.contains_key(&target_id) {
+            return Err("nomination already pending for this user".into());
+        }
+
+        let nomination = DevNomination {
+            target: target_id,
+            nominated_by: caller_id,
+            approved_by: vec![caller_id],
+            rejected_by: Vec::new(),
+            timestamp: now,
+        };
+
+        // Check if this already meets threshold (e.g. sole dev nominates)
+        let total_devs = self.users.values().filter(|u| u.dev).count();
+        if nomination.approved_by.len() * 100 >= total_devs * 66 {
+            if let Some(u) = self.users.get_mut(&target_id) {
+                u.dev = true;
+                u.notify("You have been granted dev status!");
+            }
+            self.logger.info(format!(
+                "User {} granted dev status (nominated by user {})",
+                target_id, caller_id
+            ));
+        } else {
+            self.dev_nominations.insert(target_id, nomination);
+            // Notify all devs about the pending nomination
+            let target_name = self
+                .users
+                .get(&target_id)
+                .map(|u| u.name.clone())
+                .unwrap_or_default();
+            let dev_ids: Vec<UserId> = self
+                .users
+                .values()
+                .filter(|u| u.dev && u.id != caller_id)
+                .map(|u| u.id)
+                .collect();
+            for dev_id in dev_ids {
+                if let Some(dev) = self.users.get_mut(&dev_id) {
+                    dev.notify(format!(
+                        "Dev nomination: @{} has been nominated for dev status. Visit their profile to vote.",
+                        target_name
+                    ));
+                }
+            }
+            self.logger.info(format!(
+                "Dev nomination started for user {} by user {}",
+                target_id, caller_id
+            ));
+        }
+        Ok(())
+    }
+
+    /// Vote on a pending dev nomination. 66% of existing devs must approve.
+    pub fn vote_on_dev_nomination(
+        &mut self,
+        caller: Principal,
+        target_id: UserId,
+        approve: bool,
+    ) -> Result<(), String> {
+        let caller_user = self.principal_to_user(caller).ok_or("user not found")?;
+        if !caller_user.arbiter || !caller_user.dev {
+            return Err("only devs can vote on nominations".into());
+        }
+        let voter_id = caller_user.id;
+
+        let nomination = self
+            .dev_nominations
+            .get_mut(&target_id)
+            .ok_or("no pending nomination for this user")?;
+
+        if nomination.approved_by.contains(&voter_id) || nomination.rejected_by.contains(&voter_id)
+        {
+            return Err("already voted on this nomination".into());
+        }
+
+        if approve {
+            nomination.approved_by.push(voter_id);
+        } else {
+            nomination.rejected_by.push(voter_id);
+        }
+
+        let total_devs = self.users.values().filter(|u| u.dev).count();
+        let approved = nomination.approved_by.len() * 100 >= total_devs * 66;
+        // Rejection: if enough rejections make approval impossible
+        let max_possible_approvals = total_devs.saturating_sub(nomination.rejected_by.len());
+        let rejected = max_possible_approvals * 100 < total_devs * 66;
+
+        if approved {
+            let nom = self.dev_nominations.remove(&target_id);
+            if let Some(u) = self.users.get_mut(&target_id) {
+                u.dev = true;
+                u.notify("You have been granted dev status!");
+            }
+            self.logger.info(format!(
+                "User {} granted dev status by vote ({} approvals)",
+                target_id,
+                nom.map(|n| n.approved_by.len()).unwrap_or(0)
+            ));
+        } else if rejected {
+            self.dev_nominations.remove(&target_id);
+            self.logger
+                .info(format!("Dev nomination for user {} rejected", target_id));
+        }
+
+        Ok(())
+    }
+
+    /// User 0 can unilaterally revoke any dev (except themselves).
+    pub fn revoke_dev(&mut self, caller: Principal, target_id: UserId) -> Result<(), String> {
+        let caller_user = self.principal_to_user(caller).ok_or("user not found")?;
+        if caller_user.id != 0 {
+            return Err("only user 0 can revoke dev status".into());
+        }
+        if target_id == 0 {
+            return Err("cannot revoke user 0's dev status".into());
+        }
+        let target = self.users.get_mut(&target_id).ok_or("user not found")?;
+        if !target.dev {
+            return Err("user is not a dev".into());
+        }
+        target.dev = false;
+        self.dev_nominations.remove(&target_id);
+        self.logger
+            .info(format!("User 0 revoked dev status from user {}", target_id));
+        Ok(())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1780,6 +1948,9 @@ impl State {
                     < WEEK * CONFIG.min_arbiter_account_age_weeks as u64
             {
                 u.arbiter = false;
+                if u.id != 0 {
+                    u.dev = false;
+                }
                 continue;
             }
             match (
@@ -1791,6 +1962,9 @@ impl State {
                 // User is qualified but no seats left
                 (true, true, true, 0) => {
                     u.arbiter = false;
+                    if u.id != 0 {
+                        u.dev = false;
+                    }
                     left.push(u.id);
                     left_logs.push(format!("@{} (outcompeted)", u.name));
                 }
@@ -1801,12 +1975,18 @@ impl State {
                 // User is qualified but not enough balance
                 (true, true, false, _) => {
                     u.arbiter = false;
+                    if u.id != 0 {
+                        u.dev = false;
+                    }
                     left.push(u.id);
                     left_logs.push(format!("@{} (balance)", u.name));
                 }
                 // A user is an arbiter but became inactive
                 (true, false, _, _) => {
                     u.arbiter = false;
+                    if u.id != 0 {
+                        u.dev = false;
+                    }
                     left.push(u.id);
                     left_logs.push(format!("@{} (inactivity)", u.name));
                 }

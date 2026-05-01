@@ -88,6 +88,8 @@ pub struct User {
     messages: u64,
     pub last_activity: u64,
     pub arbiter: bool,
+    #[serde(default)]
+    pub dev: bool,
     pub invited_by: Option<UserId>,
     pub accounting: VecDeque<(Time, String, i64, String)>,
     pub realms: Vec<String>,
@@ -170,6 +172,7 @@ impl User {
             accounting: Default::default(),
             last_activity: timestamp,
             arbiter: false,
+            dev: false,
             invited_by: None,
             realms: Default::default(),
             messages: 0,

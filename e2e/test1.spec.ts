@@ -192,6 +192,7 @@ test.describe("Upgrades & token transfer flow", () => {
     });
 
     test("Regular proposal", async () => {
+        await page.reload();
         await page.goto("/#/proposals");
 
         // Create a regular proposal

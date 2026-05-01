@@ -21,7 +21,7 @@ import {
 import { Content } from "./content";
 import { Journal } from "./icons";
 import { PostFeed } from "./post_feed";
-import { PostId, User, UserId } from "./types";
+import { DevNomination, PostId, User, UserId } from "./types";
 import { Principal } from "@dfinity/principal";
 
 export const Profile = ({ handle }: { handle: string }) => {
@@ -205,6 +205,7 @@ export const Profile = ({ handle }: { handle: string }) => {
                     domain="misbehaviour"
                 />
             )}
+            <DevNominationUI profile={profile} />
             <UserInfo profile={profile} />
             <PostFeed
                 title={title}
@@ -478,6 +479,145 @@ export const UserInfo = ({ profile }: { profile: User }) => {
     );
 };
 
+const DevNominationUI = ({ profile }: { profile: User }) => {
+    const user = window.user;
+    const [nomination, setNomination] = React.useState<DevNomination | null>(
+        null,
+    );
+    const [loading, setLoading] = React.useState(false);
+
+    React.useEffect(() => {
+        if (!user?.dev) return;
+        window.api
+            .query<DevNomination | null>("get_dev_nomination", profile.id)
+            .then(setNomination);
+    }, [profile.id, user?.dev]);
+
+    // Only devs can see this UI
+    if (!user?.dev) return null;
+    // Don't show on own profile
+    if (user.id === profile.id) return null;
+
+    const hasVoted =
+        nomination &&
+        (nomination.approved_by.includes(user.id) ||
+            nomination.rejected_by.includes(user.id));
+
+    const vote = async (approve: boolean) => {
+        setLoading(true);
+        const result = await window.api.call<any>(
+            "vote_on_dev_nomination",
+            profile.id,
+            approve,
+        );
+        if ("Err" in result) {
+            alert(`Error: ${result.Err}`);
+        }
+        await window.reloadUser();
+        const updated = await window.api.query<DevNomination | null>(
+            "get_dev_nomination",
+            profile.id,
+        );
+        setNomination(updated);
+        setLoading(false);
+    };
+
+    // Pending nomination: show voting UI
+    if (nomination) {
+        return (
+            <div className="stands_out bottom_spaced">
+                <h3>Dev Nomination</h3>
+                <p className="small_text">
+                    Nominated by user {nomination.nominated_by}
+                </p>
+                <div className="vcentered">
+                    <div className="max_width_col">
+                        Approved: {nomination.approved_by.length} | Rejected:{" "}
+                        {nomination.rejected_by.length}
+                    </div>
+                    {!hasVoted && !loading && (
+                        <>
+                            <button
+                                className="active"
+                                onClick={() => vote(true)}
+                            >
+                                ✅ APPROVE
+                            </button>
+                            <button
+                                className="active"
+                                onClick={() => vote(false)}
+                            >
+                                🛑 REJECT
+                            </button>
+                        </>
+                    )}
+                    {hasVoted && (
+                        <span className="small_text">You have voted.</span>
+                    )}
+                </div>
+            </div>
+        );
+    }
+
+    // No nomination: show nominate button if profile is arbiter + not dev
+    if (profile.arbiter && !profile.dev) {
+        return (
+            <div className="stands_out bottom_spaced">
+                <ButtonWithLoading
+                    label="NOMINATE AS DEV"
+                    onClick={async () => {
+                        const result = await window.api.call<any>(
+                            "nominate_dev",
+                            profile.id,
+                        );
+                        if ("Err" in result) {
+                            alert(`Error: ${result.Err}`);
+                            return;
+                        }
+                        await window.reloadUser();
+                        const updated =
+                            await window.api.query<DevNomination | null>(
+                                "get_dev_nomination",
+                                profile.id,
+                            );
+                        setNomination(updated);
+                    }}
+                />
+            </div>
+        );
+    }
+
+    // User 0 can revoke dev status from any other dev
+    if (profile.dev && user.id === 0) {
+        return (
+            <div className="stands_out bottom_spaced">
+                <ButtonWithLoading
+                    label="REVOKE DEV STATUS"
+                    onClick={async () => {
+                        if (
+                            !confirm(
+                                `Revoke dev status from @${profile.name}?`,
+                            )
+                        )
+                            return;
+                        const result = await window.api.call<any>(
+                            "revoke_dev",
+                            profile.id,
+                        );
+                        if ("Err" in result) {
+                            alert(`Error: ${result.Err}`);
+                            return;
+                        }
+                        location.reload();
+                    }}
+                />
+            </div>
+        );
+    }
+
+    return null;
+};
+
 export const getLabels = (profile: User) => {
     const labels = [];
     // Account created before end of 2022
@@ -486,6 +626,9 @@ export const getLabels = (profile: User) => {
     }
     if (profile.arbiter) {
         labels.push(["ARBITER", "Salmon"]);
+    }
+    if (profile.dev) {
+        labels.push(["DEV", "Cyan"]);
     }
     if (profile.active_weeks > 12) {
         labels.push(["FREQUENTER", "SlateBlue"]);

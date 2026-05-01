@@ -148,6 +148,9 @@ impl Proposal {
                     .get_mut(&self.proposer)
                     .ok_or("user not found")?;
                 proposer.arbiter = false;
+                if proposer.id != 0 {
+                    proposer.dev = false;
+                }
                 proposer.active_weeks = 0;
                 proposer.change_rewards(
                     -(CONFIG.proposal_rejection_penalty as i64),
@@ -297,6 +300,9 @@ pub fn propose(
     if !user.arbiter {
         return Err("only arbiters can create proposals".to_string());
     }
+    if matches!(payload, Payload::Release(_)) && !user.dev {
+        return Err("only devs can create release proposals".to_string());
+    }
     if description.is_empty() {
         return Err("description is empty".to_string());
     }
@@ -385,7 +391,8 @@ pub fn cancel_proposal(state: &mut State, caller: Principal, proposal_id: u32) {
         .get_mut(proposal_id as usize)
         .expect("no proposals founds");
     let user = state.principal_to_user(caller).expect("no user found");
-    if proposal.status == Status::Open && proposal.proposer == user.id {
+    // Proposer can cancel their own; user 0 can cancel any open proposal.
+    if proposal.status == Status::Open && (proposal.proposer == user.id || user.id == 0) {
         proposal.status = Status::Cancelled;
     }
     state.proposals = proposals;
@@ -450,6 +457,7 @@ mod tests {
             );
 
             state.principal_to_user_mut(pr(1)).unwrap().arbiter = true;
+            state.principal_to_user_mut(pr(1)).unwrap().dev = true;
 
             let id = propose(state, pr(1), "test".into(), Payload::Noop, 0)
                 .expect("couldn't create proposal");

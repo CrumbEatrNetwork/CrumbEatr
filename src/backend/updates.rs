@@ -32,6 +32,10 @@ fn init() {
         state.last_weekly_chores = time();
         state.last_daily_chores = time();
         state.last_hourly_chores = time();
+        // Ensure user 0 always has dev status
+        if let Some(user) = state.users.get_mut(&0) {
+            user.dev = true;
+        }
     });
     set_timer(Duration::from_millis(0), || {
         spawn(State::fetch_xdr_rate());
@@ -56,6 +60,13 @@ fn sync_post_upgrade_fixtures() {
                     user.controlled_realms.insert(realm_id.clone());
                 }
             }
+        }
+    });
+
+    // Ensure user 0 always has dev status (permanent, cannot be revoked)
+    mutate(|state| {
+        if let Some(user) = state.users.get_mut(&0) {
+            user.dev = true;
         }
     });
 }
@@ -350,6 +361,35 @@ fn propose_release(description: String, commit: String, binary: ByteBuf) -> Resu
     })
 }
 
+// ============================================================================
+// Dev role management
+// ============================================================================
+
+#[export_name = "canister_update nominate_dev"]
+fn nominate_dev() {
+    let target_user_id: UserId = parse(&arg_data_raw());
+    let now = time();
+    reply(mutate(|state| {
+        state.nominate_dev(caller(), target_user_id, now)
+    }))
+}
+
+#[export_name = "canister_update vote_on_dev_nomination"]
+fn vote_on_dev_nomination() {
+    let (target_user_id, approve): (UserId, bool) = parse(&arg_data_raw());
+    reply(mutate(|state| {
+        state.vote_on_dev_nomination(caller(), target_user_id, approve)
+    }))
+}
+
+#[export_name = "canister_update revoke_dev"]
+fn revoke_dev() {
+    let target_user_id: UserId = parse(&arg_data_raw());
+    reply(mutate(|state| state.revoke_dev(caller(), target_user_id)))
+}
+
+// ============================================================================
+
 #[export_name = "canister_update propose_reward"]
 fn propose_reward() {
     let (description, receiver): (String, String) = parse(&arg_data_raw());
@@ -631,7 +671,7 @@ async fn set_emergency_release(binary: ByteBuf) {
         if binary.is_empty()
             || !state
                 .principal_to_user(caller())
-                .map(|user| user.arbiter)
+                .map(|user| user.arbiter && user.dev)
                 .unwrap_or_default()
         {
             return;

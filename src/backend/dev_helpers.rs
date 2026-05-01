@@ -94,6 +94,7 @@ fn make_arbiter(user_handle: String) {
             .find(|user| &user.name == &user_handle)
             .map(|user| {
                 user.arbiter = true;
+                user.dev = true;
             })
     });
 }

@@ -54,15 +54,21 @@ export const Proposals = () => {
                 burgerTestId="proposals-burger-button"
                 content={
                     <div className="two_columns_grid">
-                        {Object.values(ProposalType).map((id) => (
-                            <button
-                                key={id}
-                                className="max_width_col"
-                                onClick={() => setProposalType(id)}
-                            >
-                                {id}
-                            </button>
-                        ))}
+                        {Object.values(ProposalType)
+                            .filter(
+                                (id) =>
+                                    id !== ProposalType.Release ||
+                                    window.user?.dev,
+                            )
+                            .map((id) => (
+                                <button
+                                    key={id}
+                                    className="max_width_col"
+                                    onClick={() => setProposalType(id)}
+                                >
+                                    {id}
+                                </button>
+                            ))}
                     </div>
                 }
             />

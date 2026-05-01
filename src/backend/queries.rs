@@ -549,6 +549,12 @@ fn users() {
     });
 }
 
+#[export_name = "canister_query get_dev_nomination"]
+fn get_dev_nomination() {
+    let user_id: UserId = parse(&arg_data_raw());
+    read(|state| reply(state.dev_nominations.get(&user_id)))
+}
+
 #[export_name = "canister_query config"]
 fn config() {
     reply(CONFIG);
