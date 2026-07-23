@@ -506,6 +506,55 @@ impl State {
         self.burned_cycles = self.burned_cycles.saturating_sub(amount as i64);
     }
 
+    /// Stores a user's avatar JPEG in a storage bucket and records the reference on the user.
+    ///
+    /// CHARGE-LAST ordering (deliberate): nothing is charged before the fallible bucket write,
+    /// so a trap or error can never strand a debit. `open_call` (hit inside `write_to_bucket`)
+    /// traps during upgrade windows; charging first would commit the debit at the first await
+    /// and the trap would then skip any refund. We pre-empt that with `check_for_pending_upgrade`
+    /// and only charge in the final synchronous mutate that also sets the avatar.
+    pub async fn set_avatar(caller: Principal, blob: Vec<u8>) -> Result<(), String> {
+        if blob.is_empty() || blob.len() > CONFIG.max_avatar_size_bytes {
+            return Err("avatar too big".into());
+        }
+
+        // Refuse cleanly during an upgrade window (synchronous, before any await).
+        canisters::check_for_pending_upgrade()?;
+
+        // Advisory affordability pre-check: gives an early clean error. Raceable, but with
+        // charge-last a balance drained mid-write just yields "no avatar" + an orphaned blob.
+        read(|state| {
+            let user = state.principal_to_user(caller).ok_or("user not found")?;
+            if user.credits() < CONFIG.avatar_cost {
+                return Err("insufficient credits".to_string());
+            }
+            Ok(())
+        })?;
+
+        // Write first. May create a bucket (extra awaits + cycles) or return Err; since nothing
+        // is charged yet, a failure strands nothing.
+        let (bucket_id, offset) = storage::Storage::write_to_bucket(&blob).await?;
+
+        // Charge + set avatar together in one synchronous mutate with no trailing await.
+        mutate(|state| {
+            let user_id = state.principal_to_user(caller).ok_or("user not found")?.id;
+            state.charge(user_id, CONFIG.avatar_cost, "avatar update")?;
+            if let Some(user) = state.principal_to_user_mut(caller) {
+                user.avatar = Some((bucket_id.to_string(), offset, blob.len()));
+            }
+            Ok(())
+        })
+    }
+
+    /// Clears a user's avatar reference. The bucket bytes are append-only and left in place.
+    pub fn remove_avatar(&mut self, caller: Principal) -> Result<(), String> {
+        let user = self
+            .principal_to_user_mut(caller)
+            .ok_or("user not found")?;
+        user.avatar = None;
+        Ok(())
+    }
+
     pub fn charge<T: ToString>(
         &mut self,
         id: UserId,

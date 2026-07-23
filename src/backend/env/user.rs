@@ -115,6 +115,11 @@ pub struct User {
     pub controlled_realms: HashSet<String>,
     #[serde(default)]
     pub mention_cost: Credits,
+    /// (bucket_canister_id_text, offset, len) of the user's avatar JPEG in the bucket.
+    /// None = no avatar. `#[serde(default)]` is mandatory: old records lack this key and
+    /// would otherwise panic on post_upgrade deserialization.
+    #[serde(default)]
+    pub avatar: Option<(String, u64, usize)>,
 }
 
 impl User {
@@ -193,6 +198,7 @@ impl User {
             show_posts_in_realms: true,
             controlled_realms: Default::default(),
             mention_cost: 0,
+            avatar: None,
         }
     }
 
@@ -719,6 +725,26 @@ mod tests {
     use super::*;
     use crate::env::tests::pr;
     use crate::tests::{create_user, insert_balance};
+
+    // Guards the upgrade path: a pre-avatar stable-memory record has no `avatar` key in its
+    // cbor map. Without #[serde(default)] on User.avatar, post_upgrade deserialization would
+    // trap. A plain round-trip does NOT catch this — we must deserialize a map lacking the key.
+    #[test]
+    fn test_user_deserializes_without_avatar_key() {
+        let user = User::new(pr(7), 7, 0, "old".into());
+        let bytes = serde_cbor::to_vec(&user).unwrap();
+        let mut value: serde_cbor::Value = serde_cbor::from_slice(&bytes).unwrap();
+        match &mut value {
+            serde_cbor::Value::Map(map) => {
+                let removed = map.remove(&serde_cbor::Value::Text("avatar".into()));
+                assert!(removed.is_some(), "avatar key should be present before removal");
+            }
+            _ => panic!("user did not serialize as a cbor map"),
+        }
+        let trimmed = serde_cbor::to_vec(&value).unwrap();
+        let restored: User = serde_cbor::from_slice(&trimmed).unwrap();
+        assert_eq!(restored.avatar, None);
+    }
 
     #[test]
     fn test_user_filters() {

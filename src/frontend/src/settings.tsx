@@ -1,5 +1,6 @@
 import * as React from "react";
-import { ButtonWithLoading, HeadBar, ICP_LEDGER_ID } from "./common";
+import { ButtonWithLoading, HeadBar, ICP_LEDGER_ID, avatarUrl } from "./common";
+import { cropSquareToJpeg, loadFile } from "./form";
 import { User, UserFilter } from "./types";
 import { Principal } from "@dfinity/principal";
 import { setTheme, CUSTOM_THEME_MIN_TOKENS, applyTheme } from "./theme";
@@ -27,6 +28,8 @@ export const Settings = ({ invite }: { invite?: string }) => {
     });
     const [customTheme, setCustomTheme] = React.useState<Theme | undefined>();
     const [customThemeError, setCustomThemeError] = React.useState<string>("");
+    // Bumped after an avatar change to bust the browser cache of the /avatar/{id} redirect.
+    const [avatarBust, setAvatarBust] = React.useState(0);
 
     const hasCustomThemeBalance = (): boolean => {
         if (!window.user) return false;
@@ -165,6 +168,56 @@ export const Settings = ({ invite }: { invite?: string }) => {
                 />
                 {user && (
                     <>
+                        <div className="bottom_half_spaced">
+                            Profile picture
+                        </div>
+                        <div className="row_container bottom_spaced vcentered">
+                            <img
+                                className="avatar large"
+                                src={
+                                    avatarUrl(user.id) +
+                                    (avatarBust ? `?v=${avatarBust}` : "")
+                                }
+                                alt=""
+                            />
+                            <div className="left_spaced column_container">
+                                <input
+                                    type="file"
+                                    accept=".png, .jpg, .jpeg, .gif, image/*"
+                                    className="bottom_half_spaced"
+                                    onChange={async (ev) => {
+                                        const file = ev.target.files?.[0];
+                                        if (!file) return;
+                                        const content = await loadFile(file);
+                                        const bytes =
+                                            await cropSquareToJpeg(content);
+                                        const result: any =
+                                            await window.api.set_avatar(bytes);
+                                        if (result && "Err" in result) {
+                                            alert(`Error: ${result.Err}`);
+                                            return;
+                                        }
+                                        await window.reloadUser();
+                                        setAvatarBust(Date.now());
+                                    }}
+                                />
+                                {user.avatar && (
+                                    <ButtonWithLoading
+                                        label="REMOVE"
+                                        onClick={async () => {
+                                            const result: any =
+                                                await window.api.remove_avatar();
+                                            if (result && "Err" in result) {
+                                                alert(`Error: ${result.Err}`);
+                                                return;
+                                            }
+                                            await window.reloadUser();
+                                            setAvatarBust(Date.now());
+                                        }}
+                                    />
+                                )}
+                            </div>
+                        </div>
                         <div className="bottom_half_spaced">
                             Participate in governance
                         </div>

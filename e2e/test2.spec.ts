@@ -93,7 +93,12 @@ test.describe("Regular users flow", () => {
         await expect(
             page.locator("article", { hasText: /Hello world/ }),
         ).toBeVisible();
-        await expect(page.locator("img")).toBeVisible();
+        // Exclude avatar imgs (post header now shows one) to target the post's content image.
+        await expect(
+            page
+                .locator("article", { hasText: /Hello world/ })
+                .locator("img:not(.avatar)"),
+        ).toBeVisible();
 
         // Edit the post
         await page.getByTestId("post-info-toggle").click();
@@ -121,8 +126,8 @@ test.describe("Regular users flow", () => {
         ).toBeVisible();
         await expect(postArticle.getByText("post-scriptum")).toBeVisible();
 
-        // Make sure the image is still there
-        await expect(postArticle.locator("img")).toBeVisible();
+        // Make sure the image is still there (exclude avatar imgs in the post header).
+        await expect(postArticle.locator("img:not(.avatar)")).toBeVisible();
     });
 
     test("Wallet", async () => {

@@ -661,6 +661,33 @@ const canvasToBlob = (canvas: HTMLCanvasElement): Promise<ArrayBuffer> =>
         ),
     );
 
+// Center-crops an uploaded image to a square and re-encodes it as JPEG for use as an avatar.
+// The canvas re-encode strips EXIF/metadata and sanitizes the bytes (raster only); the browser
+// applies EXIF orientation to the source <img> before we draw, so output is correctly oriented.
+export const cropSquareToJpeg = async (
+    content: ArrayBuffer,
+    size = 256,
+    quality = 0.7,
+): Promise<Uint8Array> => {
+    const img = await loadImage(content);
+    const side = Math.min(img.width, img.height);
+    const sx = (img.width - side) / 2;
+    const sy = (img.height - side) / 2;
+    const canvas = document.createElement("canvas");
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext("2d");
+    if (ctx) ctx.drawImage(img, sx, sy, side, side, 0, 0, size, size);
+    const buf = await new Promise<ArrayBuffer>((resolve) =>
+        canvas.toBlob(
+            (blob) => blob && blob.arrayBuffer().then(resolve),
+            "image/jpeg",
+            quality,
+        ),
+    );
+    return new Uint8Array(buf);
+};
+
 const hash = async (buffer: ArrayBuffer): Promise<string> => {
     const result = await crypto.subtle.digest("SHA-256", buffer);
     const hashArray = Array.from(new Uint8Array(result)).slice(0, 4);

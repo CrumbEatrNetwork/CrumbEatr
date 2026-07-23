@@ -286,6 +286,7 @@ export const PostView = ({
                             classNameArg="left_well_spaced right_half_spaced"
                             id={post.user}
                             profile={true}
+                            pfp={true}
                         />
                         <span className="right_half_spaced">&middot;</span>
                         <div className="no_wrap vcentered">

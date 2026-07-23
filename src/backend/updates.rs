@@ -522,6 +522,18 @@ fn add_post_blob(id: String, blob: Blob) -> Result<(), String> {
 }
 
 #[update]
+/// Sets the caller's avatar. `blob` is a center-cropped square JPEG produced by the frontend.
+async fn set_avatar(blob: Blob) -> Result<(), String> {
+    State::set_avatar(caller(), blob.into_vec()).await
+}
+
+#[update]
+/// Clears the caller's avatar.
+fn remove_avatar() -> Result<(), String> {
+    mutate(|state| state.remove_avatar(caller()))
+}
+
+#[update]
 /// This method finalizes the post creation.
 async fn commit_post() -> Result<PostId, String> {
     if let Some(Some(Draft {

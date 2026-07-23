@@ -219,6 +219,10 @@ export type User = {
     filters: Filters;
     blacklist: UserId[];
     notifications: { [key: number]: [Notification, boolean] };
+    // [bucket_id, offset, len] of the user's avatar, or null/absent if none. JSON-encoded from
+    // the backend's Option<(String,u64,usize)>. Only read by settings/profile; feeds derive the
+    // avatar URL from the user id alone.
+    avatar?: [string, number, number] | null;
 };
 
 export type Report = {

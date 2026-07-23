@@ -2,6 +2,7 @@ use super::assets;
 use crate::assets::{index_html_headers, INDEX_HTML};
 use crate::post::Post;
 use crate::read;
+use crate::user::UserId;
 use crate::{config::CONFIG, metadata::set_metadata};
 use candid::CandidType;
 use serde::{Deserialize, Serialize};
@@ -155,6 +156,32 @@ fn http_request(req: HttpRequest) -> HttpResponse {
             upgrade: None,
         })
     }
+    // Avatar: redirect /avatar/{user_id} to the bucket image (or the default placeholder).
+    // Must be intercepted here in the query, otherwise route() would serve the SPA index.
+    else if let Some(rest) = req.path().strip_prefix("/avatar/") {
+        read(|state| {
+            let location = rest
+                .parse::<UserId>()
+                .ok()
+                .and_then(|id| state.users.get(&id))
+                .and_then(|u| u.avatar.as_ref())
+                .map(|(bucket, offset, len)| avatar_redirect_target(&req, bucket, *offset, *len))
+                .unwrap_or_else(|| "/_/raw/default-avatar.png".to_string());
+            HttpResponse {
+                status_code: 302,
+                headers: add_security_headers(vec![
+                    ("Location".to_string(), location),
+                    // Short cache: this redirect is MUTABLE (changes when a user sets/changes
+                    // their avatar). The image bytes it points to are immutable (unique bucket
+                    // offset) and cached long by the bucket, so keep only a brief cache here to
+                    // coalesce a feed's render burst while letting avatar changes propagate fast.
+                    ("Cache-Control".to_string(), "max-age=10".to_string()),
+                ]),
+                body: Default::default(),
+                upgrade: None,
+            }
+        })
+    }
     // If the asset is certified, return it, otherwise, upgrade to http_request_update
     else if let Some((headers, body)) = assets::asset_certified(path) {
         HttpResponse {
@@ -170,6 +197,28 @@ fn http_request(req: HttpRequest) -> HttpResponse {
             body: Default::default(),
             upgrade: Some(true),
         }
+    }
+}
+
+// Builds the absolute bucket image URL an /avatar/{id} request redirects to. Mirrors the
+// frontend's bucket_image_url mainnet/local split by inspecting the request Host header.
+fn avatar_redirect_target(req: &HttpRequest, bucket: &str, offset: u64, len: usize) -> String {
+    let host = req
+        .headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("host"))
+        .map(|(_, v)| v.as_str())
+        .unwrap_or_default();
+    if host.contains("127.0.0.1") || host.contains("localhost") {
+        format!(
+            "http://127.0.0.1:8080/image?offset={}&len={}&canisterId={}",
+            offset, len, bucket
+        )
+    } else {
+        format!(
+            "https://{}.raw.icp0.io/image?offset={}&len={}",
+            bucket, offset, len
+        )
     }
 }
 

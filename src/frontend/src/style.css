@@ -200,8 +200,15 @@ ul.comments {
     padding: 0;
 }
 
-.comments .post_head .user_link {
+.comments .post_head .user_link,
+.comments .post_head .pfp_link {
     margin-left: 0;
+}
+
+/* Single source of truth for the gap between a UserLink avatar and its username, so post
+   and comment headers match. (In comments the chip sits right at this gap.) */
+.pfp_link .avatar {
+    margin-right: 0.5rem;
 }
 
 .comments .post_head .user_link {
@@ -745,6 +752,22 @@ div.thumbnails img {
     margin: 0.15em;
     border-radius: 20px;
     border: 1px solid $text;
+}
+
+img.avatar {
+    width: 2em;
+    height: 2em;
+    aspect-ratio: 1 / 1;
+    object-fit: cover;
+    border-radius: 22%;
+    vertical-align: middle;
+    background: $code_background;
+}
+
+img.avatar.large {
+    width: 8em;
+    height: 8em;
+    border-radius: 18%;
 }
 
 .gallery {

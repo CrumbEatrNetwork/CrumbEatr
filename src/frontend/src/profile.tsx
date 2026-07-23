@@ -14,6 +14,7 @@ import {
     ShareButton,
     ButtonWithLoading,
     UserLink,
+    Avatar,
     popUp,
     RealmList,
     noiseControlBanner,
@@ -350,6 +351,9 @@ export const UserInfo = ({ profile }: { profile: User }) => {
 
     return (
         <div className="spaced">
+            <div className="text_centered bottom_spaced">
+                <Avatar id={profile.id} size="8em" />
+            </div>
             {profile.previous_names.length > 0 && (
                 <div className="bottom_spaced">
                     AKA:{" "}

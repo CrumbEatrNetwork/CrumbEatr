@@ -108,6 +108,16 @@ pub fn load() {
         include_bytes!("../../dist/frontend/social-image.jpg").to_vec(),
     );
 
+    // Placeholder shown for users without a custom avatar (see http.rs /avatar route).
+    add_asset(
+        &["/_/raw/default-avatar.png"],
+        vec![
+            ("Content-Type".to_string(), "image/png".to_string()),
+            ("Cache-Control".to_string(), "public".to_string()),
+        ],
+        include_bytes!("../../dist/frontend/default-avatar.png").to_vec(),
+    );
+
     add_asset(
         &["/font-regular.woff2"],
         vec![(

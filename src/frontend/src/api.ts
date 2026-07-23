@@ -64,6 +64,10 @@ export type Backend = {
 
     add_post_blob: (id: string, blob: Uint8Array) => Promise<JsonValue | null>;
 
+    set_avatar: (blob: Uint8Array) => Promise<JsonValue | null>;
+
+    remove_avatar: () => Promise<JsonValue | null>;
+
     commit_post: () => Promise<JsonValue | null>;
 
     edit_post: (
@@ -326,6 +330,28 @@ export const ApiGenerator = (
         ): Promise<JsonValue | null> => {
             const arg = IDL.encode([IDL.Text, IDL.Vec(IDL.Nat8)], [id, blob]);
             const response = await call_raw(undefined, "add_post_blob", arg);
+            if (!response) {
+                return null;
+            }
+            return IDL.decode(
+                [IDL.Variant({ Ok: IDL.Null, Err: IDL.Text })],
+                response,
+            )[0];
+        },
+        set_avatar: async (blob: Uint8Array): Promise<JsonValue | null> => {
+            const arg = IDL.encode([IDL.Vec(IDL.Nat8)], [blob]);
+            const response = await call_raw(undefined, "set_avatar", arg);
+            if (!response) {
+                return null;
+            }
+            return IDL.decode(
+                [IDL.Variant({ Ok: IDL.Null, Err: IDL.Text })],
+                response,
+            )[0];
+        },
+        remove_avatar: async (): Promise<JsonValue | null> => {
+            const arg = IDL.encode([], []);
+            const response = await call_raw(undefined, "remove_avatar", arg);
             if (!response) {
                 return null;
             }

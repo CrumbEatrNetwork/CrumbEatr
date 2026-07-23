@@ -293,6 +293,8 @@ service : () -> {
     ) -> (Result);
   add_post_blob : (text, vec nat8) -> (Result_1);
   add_post_data : (text, opt text, opt vec nat8) -> ();
+  set_avatar : (vec nat8) -> (Result_1);
+  remove_avatar : () -> (Result_1);
   commit_post : () -> (Result);
   edit_post : (nat64, text, vec record { text; vec nat8 }, text, opt text) -> (
       Result_1,

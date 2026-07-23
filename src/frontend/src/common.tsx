@@ -11,6 +11,7 @@ import {
     Share,
 } from "./icons";
 import { loadFile } from "./form";
+import { MAINNET_MODE } from "./env";
 import { Post, PostId, Report, User, UserFilter, UserId } from "./types";
 import { createRoot } from "react-dom/client";
 import { Principal } from "@dfinity/principal";
@@ -536,25 +537,64 @@ export const blobToUrl = (blob: ArrayBuffer) =>
 
 export const isRoot = (post: Post) => post.parent == null;
 
+// Id-derived avatar URL: the main canister's /avatar/{id} route 302-redirects to the bucket
+// image (or a default placeholder). Pure function of the user id, so it works anywhere a user
+// is shown without any extra data. Must use the RAW host on both mainnet and local: the route
+// returns a dynamic, uncertified 302, which the boundary/gateway only allows over `.raw.`
+// (the certified domain rejects it with "Certification values not found").
+export function avatarUrl(userId: UserId) {
+    const canisterId = window.backendCache.stats.canister_id;
+    const host = MAINNET_MODE
+        ? `https://${canisterId}.raw.icp0.io`
+        : `http://${canisterId}.raw.localhost:8080`;
+    return `${host}/avatar/${userId}`;
+}
+
+export const Avatar = ({
+    id,
+    size,
+    classNameArg,
+}: {
+    id: UserId;
+    size?: string | number;
+    classNameArg?: string;
+}) => (
+    <img
+        className={`avatar ${classNameArg || ""}`}
+        loading="lazy"
+        style={size ? { width: size, height: size } : undefined}
+        src={avatarUrl(id)}
+        alt=""
+    />
+);
+
 export const UserLink = ({
     id,
     classNameArg,
     profile,
+    pfp,
 }: {
     id: UserId;
     classNameArg?: string;
     profile?: boolean;
+    pfp?: boolean;
 }) => {
     const userName = window.backendCache.users[id];
-    return userName ? (
-        <a
-            className={`${classNameArg} user_link`}
-            href={`#/${profile ? "user" : "journal"}/${id}`}
-        >
+    if (!userName) return <span>N/A</span>;
+    const href = `#/${profile ? "user" : "journal"}/${id}`;
+    // pfp is opt-in: avatars only render where a call site asks for them (post headers,
+    // profile), never in dense mention/tip lists.
+    return pfp ? (
+        <span className={`${classNameArg || ""} pfp_link no_wrap`}>
+            <Avatar id={id} size="2.5em" />
+            <a className="user_link" href={href}>
+                {userName}
+            </a>
+        </span>
+    ) : (
+        <a className={`${classNameArg} user_link`} href={href}>
             {userName}
         </a>
-    ) : (
-        <span>N/A</span>
     );
 };
 

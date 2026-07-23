@@ -1,5 +1,6 @@
 import * as React from "react";
 import {
+    Avatar,
     BurgerButton,
     currentRealm,
     IconToggleButton,
@@ -199,10 +200,14 @@ const UserSection = ({ user }: { user: UserType }) => {
         <div className="bottom_spaced stands_out">
             <div className="column_container centered">
                 {user && (
-                    <span className="xx_large_text bottom_spaced">
-                        <User classNameArg="right_half_spaced" />{" "}
-                        <UserLink profile={true} id={user.id} />
-                    </span>
+                    <>
+                        <span className="xx_large_text">
+                            <UserLink profile={true} id={user.id} />
+                        </span>
+                        <div className="text_centered top_half_spaced bottom_spaced">
+                            <Avatar id={user.id} size="4em" />
+                        </div>
+                    </>
                 )}
 
                 <div className="row_container icon_bar top_half_spaced">
