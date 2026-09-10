@@ -718,13 +718,13 @@ pub fn transfer(
         } else {
             state.balances.insert(from.clone(), resulting_balance);
         }
-        update_user_balance(state, from.owner, resulting_balance as Token);
+        update_user_balance(state, &from, resulting_balance as Token);
     }
     if to.owner != Principal::anonymous() {
         let recipient_balance = state.balances.remove(&to).unwrap_or_default();
         let updated_balance = recipient_balance.saturating_add(amount as Token);
         state.balances.insert(to.clone(), updated_balance);
-        update_user_balance(state, to.owner, updated_balance as Token);
+        update_user_balance(state, &to, updated_balance as Token);
     }
 
     let tx_kind = if from.owner == Principal::anonymous() {
@@ -753,7 +753,14 @@ pub fn transfer(
     Ok(tx_index)
 }
 
-fn update_user_balance(state: &mut State, principal: Principal, balance: Token) {
+fn update_user_balance(state: &mut State, account: &Account, balance: Token) {
+    // Only the default account backs the user's balance mirror. Tokens on subaccounts
+    // don't count for governance, and a transfer to someone's subaccount must never
+    // overwrite their mirror with the subaccount's balance.
+    if account.subaccount.is_some() {
+        return;
+    }
+    let principal = account.owner;
     if let Some(user) = state.principal_to_user_mut(principal) {
         if user.principal == principal {
             user.balance = balance
@@ -880,7 +887,7 @@ pub fn approve(
     } else {
         state.balances.insert(from_account.clone(), new_balance);
     }
-    update_user_balance(state, from_account.owner, new_balance);
+    update_user_balance(state, &from_account, new_balance);
 
     // Set or update the allowance
     let allowance_data = AllowanceData {
@@ -1047,12 +1054,12 @@ pub fn transfer_from(
     } else {
         state.balances.insert(from.clone(), new_from_balance);
     }
-    update_user_balance(state, from.owner, new_from_balance);
+    update_user_balance(state, &from, new_from_balance);
 
     let to_balance = state.balances.get(&to).copied().unwrap_or_default();
     let new_to_balance = to_balance.saturating_add(amount as Token);
     state.balances.insert(to.clone(), new_to_balance);
-    update_user_balance(state, to.owner, new_to_balance);
+    update_user_balance(state, &to, new_to_balance);
 
     // Update allowance - now we can safely get mutable reference
     let new_allowance = current_allowance.saturating_sub(total_needed);
@@ -1690,6 +1697,76 @@ mod tests {
     fn pr(n: u8) -> Principal {
         let v = vec![n];
         Principal::from_slice(&v)
+    }
+
+    #[test]
+    fn test_subaccount_transfer_does_not_touch_balance_mirror() {
+        let mut state = State::default();
+        let attacker = pr(0);
+        let victim = pr(1);
+        let cold = pr(2);
+        env::tests::create_user(&mut state, attacker);
+        let victim_id = env::tests::create_user(&mut state, victim);
+        env::tests::insert_balance(&mut state, attacker, 1000);
+        env::tests::insert_balance(&mut state, victim, 190);
+        env::tests::insert_balance(&mut state, cold, 50);
+        state.link_cold_wallet(cold, victim_id).unwrap();
+
+        let user = state.users.get(&victim_id).unwrap();
+        assert_eq!(user.balance, 190);
+        assert_eq!(user.cold_balance, 50);
+
+        let send_to_subaccount = |state: &mut State, owner: Principal| {
+            transfer(
+                state,
+                1000 * MINUTE,
+                attacker,
+                TransferArgs {
+                    from_subaccount: None,
+                    to: Account {
+                        owner,
+                        subaccount: Some(vec![7; 32]),
+                    },
+                    amount: 1,
+                    fee: Some(1),
+                    memo: None,
+                    created_at_time: None,
+                },
+            )
+            .unwrap();
+        };
+
+        // dust sent to the victim's non-default subaccount
+        send_to_subaccount(&mut state, victim);
+        // and to the cold wallet's non-default subaccount
+        send_to_subaccount(&mut state, cold);
+
+        // ledger balances of the default accounts are untouched
+        assert_eq!(state.balances.get(&account(victim)).copied(), Some(190));
+        assert_eq!(state.balances.get(&account(cold)).copied(), Some(50));
+
+        // and so are the governance mirrors
+        let user = state.users.get(&victim_id).unwrap();
+        assert_eq!(user.balance, 190);
+        assert_eq!(user.cold_balance, 50);
+        assert_eq!(user.total_balance(), 240);
+
+        // a regular transfer to the default account still updates the mirror
+        transfer(
+            &mut state,
+            1000 * MINUTE,
+            attacker,
+            TransferArgs {
+                from_subaccount: None,
+                to: account(victim),
+                amount: 10,
+                fee: Some(1),
+                memo: None,
+                created_at_time: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(state.users.get(&victim_id).unwrap().balance, 200);
     }
 
     #[test]
