@@ -320,7 +320,7 @@ impl State {
     }
 
     pub fn link_cold_wallet(&mut self, caller: Principal, user_id: UserId) -> Result<(), String> {
-        if self.principal_to_user(caller).is_some() {
+        if self.principals.contains_key(&caller) {
             return Err("this wallet is linked already".into());
         }
         let user = self.users.get_mut(&user_id).ok_or("no user found")?;
@@ -343,13 +343,17 @@ impl State {
         }
         // Block cold wallet unlinking for controversial users
         if self
-            .principal_to_user(caller)
+            .principal_to_user_or_cold_wallet(caller)
             .map(|user| user.controversial())
             .unwrap_or(false)
         {
             return Err("cannot unlink cold wallet while under review".into());
         }
-        if let Some(user) = self.principal_to_user_mut(caller) {
+        // Both the user and the linked wallet can undo the linking.
+        let user_id = self
+            .principal_to_user_or_cold_wallet(caller)
+            .map(|user| user.id);
+        if let Some(user) = user_id.and_then(|id| self.users.get_mut(&id)) {
             let principal = user.cold_wallet.take();
             user.cold_balance = 0;
             if let Some(principal) = principal {
@@ -362,7 +366,7 @@ impl State {
     pub fn voted_on_pending_proposal(&self, principal: Principal) -> bool {
         self.emergency_votes.contains_key(&principal)
             || self
-                .principal_to_user(principal)
+                .principal_to_user_or_cold_wallet(principal)
                 .map(|user| {
                     self.proposals.iter().any(|proposal| {
                         proposal.status == Status::Open
@@ -973,16 +977,25 @@ impl State {
         &mut self,
         principal: Principal,
         name: String,
-        mut realm: Realm,
+        realm: Realm,
     ) -> Result<(), String> {
         // Validate realm fields first
         realm.validate()?;
 
+        // The realm comes from the client: only pick the user-editable settings and never trust
+        // internal fields like revenue, posts or counters.
         let Realm {
+            logo,
+            label_color,
+            theme,
+            description,
             controllers,
+            whitelist,
+            filter,
             cleanup_penalty,
+            adult_content,
             ..
-        } = &realm;
+        } = realm;
         if controllers.is_empty() {
             return Err("no controllers specified".into());
         }
@@ -1013,6 +1026,13 @@ impl State {
         let user_id = user.id;
         let user_name = user.name.clone();
 
+        if !controllers.contains(&user_id) {
+            return Err("the realm creator must be a controller".into());
+        }
+        if controllers.iter().any(|id| !self.users.contains_key(id)) {
+            return Err("controller not found".into());
+        }
+
         self.charge(user_id, CONFIG.realm_cost, format!("new realm /{}", name))
             .map_err(|err| {
                 format!(
@@ -1021,9 +1041,20 @@ impl State {
                 )
             })?;
 
-        realm.cleanup_penalty = CONFIG.max_realm_cleanup_penalty.min(*cleanup_penalty);
-        realm.last_update = time();
-        realm.created = time();
+        let realm = Realm {
+            logo,
+            label_color,
+            theme,
+            description,
+            controllers,
+            whitelist,
+            filter,
+            cleanup_penalty: CONFIG.max_realm_cleanup_penalty.min(cleanup_penalty),
+            adult_content,
+            last_update: time(),
+            created: time(),
+            ..Default::default()
+        };
 
         // Sync controlled_realms: add realm to all controllers
         for user_id in &realm.controllers {
@@ -2317,7 +2348,7 @@ impl State {
 
     pub fn user(&self, handle: &str) -> Option<&User> {
         match Principal::from_text(handle) {
-            Ok(principal) => self.principal_to_user(principal),
+            Ok(principal) => self.principal_to_user_or_cold_wallet(principal),
             _ => handle
                 .parse::<u64>()
                 .ok()
@@ -2389,15 +2420,29 @@ impl State {
         Ok(true)
     }
 
+    /// Resolves the user authenticated by the principal.
+    ///
+    /// Linked cold wallets are deliberately not resolved: anyone can link a wallet to any user
+    /// without their approval, so a cold wallet must never be able to act on behalf of the user.
     pub fn principal_to_user(&self, principal: Principal) -> Option<&User> {
+        self.principal_to_user_or_cold_wallet(principal)
+            .filter(|user| user.principal == principal)
+    }
+
+    /// Mutable version of `principal_to_user` with the same restriction.
+    pub fn principal_to_user_mut(&mut self, principal: Principal) -> Option<&mut User> {
+        let id = self.principals.get(&principal)?;
+        self.users
+            .get_mut(id)
+            .filter(|user| user.principal == principal)
+    }
+
+    /// Like `principal_to_user`, but also resolves linked cold wallets. Use it only for token
+    /// accounting and lookups, never for authorization.
+    pub fn principal_to_user_or_cold_wallet(&self, principal: Principal) -> Option<&User> {
         self.principals
             .get(&principal)
             .and_then(|id| self.users.get(id))
-    }
-
-    pub fn principal_to_user_mut(&mut self, principal: Principal) -> Option<&mut User> {
-        let id = self.principals.get(&principal)?;
-        self.users.get_mut(id)
     }
 
     fn new_user_id(&mut self) -> UserId {
@@ -2774,7 +2819,12 @@ impl State {
 
         match &post.extension {
             Some(Extension::Proposal(proposal_id)) => {
-                if let Some(proposal) = self.proposals.iter_mut().find(|p| &p.id == proposal_id) {
+                // Extensions are client-supplied, so make sure this is the actual proposal post.
+                if let Some(proposal) = self
+                    .proposals
+                    .iter_mut()
+                    .find(|p| &p.id == proposal_id && p.post_id == post_id)
+                {
                     proposal.status = Status::Cancelled
                 }
             }
@@ -2970,7 +3020,7 @@ impl State {
         if new_principal == Principal::anonymous() {
             return Err("wrong principal".into());
         }
-        if self.principal_to_user(new_principal).is_some() {
+        if self.principals.contains_key(&new_principal) {
             return Err("principal already assigned to a user".into());
         }
         if self
@@ -3099,9 +3149,13 @@ pub(crate) mod tests {
     }
 
     fn create_realm(state: &mut State, user: Principal, name: String) -> Result<(), String> {
+        let id = state
+            .principal_to_user(user)
+            .map(|user| user.id)
+            .unwrap_or_default();
         let realm = Realm {
             description: "Test description".into(),
-            controllers: vec![0].into_iter().collect(),
+            controllers: BTreeSet::from([id]),
             ..Default::default()
         };
         state.create_realm(user, name, realm)
@@ -3160,7 +3214,13 @@ pub(crate) mod tests {
             assert_eq!(state.principals.len(), 3);
             state.link_cold_wallet(pr(200), 1).unwrap();
             assert_eq!(state.principals.len(), 4);
-            assert_eq!(state.principal_to_user(pr(200)).unwrap().id, 1);
+            // the wallet counts towards the balance, but can't act as the user
+            assert!(state.principal_to_user(pr(200)).is_none());
+            assert!(state.principal_to_user_mut(pr(200)).is_none());
+            assert_eq!(
+                state.principal_to_user_or_cold_wallet(pr(200)).unwrap().id,
+                1
+            );
             let user = state.users.get(&1).unwrap();
             assert_eq!(user.total_balance(), 80000 + cold_balance);
             assert_eq!(
@@ -3184,6 +3244,8 @@ pub(crate) mod tests {
                 state.unlink_cold_wallet(pr(200)),
                 Err("a vote on a pending proposal detected".into())
             );
+            // tokens of the cold wallet are locked by the vote too
+            assert!(state.voted_on_pending_proposal(pr(200)));
 
             state.proposals[0].status = Status::Executed;
             assert!(state.unlink_cold_wallet(pr(200)).is_ok(),);
@@ -4319,6 +4381,76 @@ pub(crate) mod tests {
             assert!(state.user("user22").is_none());
             assert_eq!(state.user(&pr(2).to_text()).unwrap().id, u3);
             assert_eq!(state.user(&cold_wallet.to_text()).unwrap().id, u2);
+        });
+    }
+
+    #[test]
+    fn test_create_realm_checks_controllers() {
+        STATE.with(|cell| cell.replace(Default::default()));
+        mutate(|state| {
+            let u0 = create_user_with_credits(state, pr(0), 2000);
+            let u1 = create_user(state, pr(1));
+            let realm = |controllers: &[UserId]| Realm {
+                description: "Test description".into(),
+                controllers: controllers.iter().copied().collect(),
+                ..Default::default()
+            };
+            let credits = state.users[&u0].credits();
+
+            assert_eq!(
+                state.create_realm(pr(0), "NEW".into(), realm(&[u1])),
+                Err("the realm creator must be a controller".into())
+            );
+            assert_eq!(
+                state.create_realm(pr(0), "NEW".into(), realm(&[u0, 999])),
+                Err("controller not found".into())
+            );
+            // nothing was charged for rejected realms
+            assert_eq!(state.users[&u0].credits(), credits);
+
+            assert_eq!(
+                state.create_realm(pr(0), "NEW".into(), realm(&[u0, u1])),
+                Ok(())
+            );
+            for id in [u0, u1] {
+                assert!(state.users[&id].controlled_realms.contains("NEW"));
+            }
+        });
+    }
+
+    #[test]
+    fn test_create_realm_ignores_internal_fields() {
+        STATE.with(|cell| cell.replace(Default::default()));
+        mutate(|state| {
+            let p = pr(0);
+            let id = create_user_with_credits(state, p, 2000);
+            let realm = Realm {
+                description: "Test description".into(),
+                controllers: BTreeSet::from([id]),
+                adult_content: true,
+                revenue: 1_000_000_000,
+                num_members: 777,
+                num_posts: 777,
+                posts: vec![1, 2, 3],
+                last_setting_update: u64::MAX,
+                ..Default::default()
+            };
+            state.create_realm(p, "FAKE".into(), realm).unwrap();
+
+            let realm = state.realms.get("FAKE").unwrap();
+            assert_eq!(realm.revenue, 0);
+            assert_eq!(realm.num_members, 0);
+            assert_eq!(realm.num_posts, 0);
+            assert!(realm.posts.is_empty());
+            assert_eq!(realm.last_setting_update, 0);
+            // user settings are kept
+            assert_eq!(realm.description, "Test description");
+            assert!(realm.controllers.contains(&id));
+            assert!(realm.adult_content);
+
+            let rewards = state.users.get(&id).unwrap().rewards();
+            state.distribute_realm_revenue(0);
+            assert_eq!(state.users.get(&id).unwrap().rewards(), rewards);
         });
     }
 

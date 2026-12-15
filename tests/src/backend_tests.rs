@@ -146,6 +146,63 @@ fn test_add_post() {
 }
 
 #[test]
+fn test_add_post_rejects_proposal_extension() {
+    let (pic, backend) = setup("crumbeatr");
+    let blobs: Vec<(String, Vec<u8>)> = Vec::new();
+    let parent: Option<u64> = None;
+    let realm: Option<String> = None;
+    let extension = Some(br#"{"Proposal":0}"#.to_vec());
+    let result = pic
+        .update_call(
+            backend,
+            controller(),
+            "add_post",
+            encode_args(("fake proposal", blobs, parent, realm, extension)).unwrap(),
+        )
+        .unwrap();
+    let result: Result<u64, String> = match result {
+        WasmResult::Reply(blob) => decode_one(&blob).unwrap(),
+        WasmResult::Reject(err) => unreachable!("{}", err),
+    };
+    assert_eq!(result, Err("invalid extension".into()));
+}
+
+#[test]
+fn test_cold_wallet_cannot_act_as_user() {
+    let (pic, backend) = setup("crumbeatr");
+    let Some(victim_id) = create_test_user(&pic, backend, controller(), "victim") else {
+        eprintln!(
+            "Skipping test_cold_wallet_cannot_act_as_user because Wasm binary doesn't have create_test_user method"
+        );
+        return;
+    };
+
+    // Linking doesn't need the approval of the user, so a stranger can do it.
+    let stranger = Principal::from_slice(&[1, 2, 3]);
+    let result = pic
+        .update_call(
+            backend,
+            stranger,
+            "link_cold_wallet",
+            encode_one(victim_id).unwrap(),
+        )
+        .unwrap();
+    let result: Result<(), String> = match result {
+        WasmResult::Reply(blob) => decode_one(&blob).unwrap(),
+        WasmResult::Reject(err) => unreachable!("{}", err),
+    };
+    assert_eq!(result, Ok(()));
+
+    // The linked wallet must not be able to act on behalf of the user.
+    assert_eq!(
+        add_post(&pic, backend, stranger, "posted as victim", vec![], None),
+        Err("no user found".into())
+    );
+    // The user themselves is not affected.
+    assert!(add_post(&pic, backend, controller(), "hello", vec![], None).is_ok());
+}
+
+#[test]
 fn test_upgrades() {
     let (pic, backend) = setup("crumbeatr");
 

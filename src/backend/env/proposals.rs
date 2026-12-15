@@ -361,6 +361,19 @@ pub fn propose(
     Ok(id)
 }
 
+// Must be called before `state.proposals` is moved out: an early return after the move would
+// commit an empty proposal list, because returning an error doesn't roll back the state.
+fn ensure_open(state: &State, proposal_id: u32) -> Result<(), String> {
+    let proposal = state
+        .proposals
+        .get(proposal_id as usize)
+        .ok_or("no proposals found")?;
+    if proposal.status != Status::Open {
+        return Err("last proposal is not open".into());
+    }
+    Ok(())
+}
+
 pub fn vote_on_proposal(
     state: &mut State,
     time: u64,
@@ -369,19 +382,11 @@ pub fn vote_on_proposal(
     approved: bool,
     data: &str,
 ) -> Result<(), String> {
+    ensure_open(state, proposal_id)?;
     let mut proposals = std::mem::take(&mut state.proposals);
-    let proposal = proposals
-        .get_mut(proposal_id as usize)
-        .ok_or_else(|| "no proposals founds".to_string())?;
-    if proposal.status != Status::Open {
-        state.proposals = proposals;
-        return Err("last proposal is not open".into());
-    }
-    if let Err(err) = proposal.vote(state, caller, approved, data) {
-        state.proposals = proposals;
-        return Err(err);
-    }
+    let result = proposals[proposal_id as usize].vote(state, caller, approved, data);
     state.proposals = proposals;
+    result?;
     execute_proposal(state, proposal_id, time)
 }
 
@@ -403,14 +408,9 @@ pub(super) fn execute_proposal(
     proposal_id: u32,
     time: u64,
 ) -> Result<(), String> {
+    ensure_open(state, proposal_id)?;
     let mut proposals = std::mem::take(&mut state.proposals);
-    let proposal = proposals
-        .get_mut(proposal_id as usize)
-        .ok_or_else(|| "no proposals founds".to_string())?;
-    if proposal.status != Status::Open {
-        state.proposals = proposals;
-        return Err("last proposal is not open".into());
-    }
+    let proposal = &mut proposals[proposal_id as usize];
     let previous_state = proposal.status.clone();
     let result = proposal.execute(state, time);
     if let Err(err) = &result {
@@ -436,6 +436,98 @@ mod tests {
         },
         STATE,
     };
+
+    #[test]
+    fn test_invalid_proposal_id_keeps_history() {
+        let state = &mut State::default();
+        for id in 0..2 {
+            state.proposals.push(Proposal {
+                id,
+                ..Default::default()
+            });
+        }
+
+        // the caller is not even registered
+        assert!(vote_on_proposal(state, 0, pr(9), 999, true, "").is_err());
+        assert_eq!(state.proposals.len(), 2);
+
+        assert!(execute_proposal(state, 999, 0).is_err());
+        assert_eq!(state.proposals.len(), 2);
+
+        // closed proposals stay untouched as well
+        state.proposals[1].status = Status::Cancelled;
+        assert!(vote_on_proposal(state, 0, pr(9), 1, true, "").is_err());
+        assert!(execute_proposal(state, 1, 0).is_err());
+        assert_eq!(state.proposals.len(), 2);
+        assert_eq!(state.proposals[1].id, 1);
+        assert_eq!(state.proposals[1].status, Status::Cancelled);
+    }
+
+    #[test]
+    fn test_fake_proposal_post_cannot_cancel_proposal() {
+        STATE.with(|cell| {
+            cell.replace(Default::default());
+            let state = &mut *cell.borrow_mut();
+            let proposer = create_user(state, pr(1));
+            create_user(state, pr(2));
+            for user in state.users.values_mut() {
+                user.change_credits(10000, crate::env::user::CreditsDelta::Plus, "test")
+                    .unwrap();
+            }
+            state.users.get_mut(&proposer).unwrap().arbiter = true;
+            let id = propose(state, pr(1), "test".into(), Payload::Noop, 0).unwrap();
+
+            let fake = Post::create(
+                state,
+                "fake".into(),
+                Default::default(),
+                pr(2),
+                0,
+                None,
+                None,
+                Some(Extension::Proposal(id)),
+            )
+            .unwrap();
+            state.delete_post(pr(2), fake, vec![]).unwrap();
+            assert_eq!(state.proposals[id as usize].status, Status::Open);
+
+            // deleting the real proposal post still cancels
+            let post_id = state.proposals[id as usize].post_id;
+            state.delete_post(pr(1), post_id, vec![]).unwrap();
+            assert_eq!(state.proposals[id as usize].status, Status::Cancelled);
+        })
+    }
+
+    #[test]
+    fn test_cold_wallet_cannot_propose_or_vote() {
+        STATE.with(|cell| {
+            cell.replace(Default::default());
+            let state = &mut *cell.borrow_mut();
+            let id = create_user(state, pr(1));
+            insert_balance(state, pr(1), 10000);
+            let user = state.users.get_mut(&id).unwrap();
+            user.arbiter = true;
+            user.dev = true;
+            let stranger = pr(99);
+            state.link_cold_wallet(stranger, id).unwrap();
+
+            assert_eq!(
+                propose(state, stranger, "fake".into(), Payload::Noop, 0),
+                Err("proposer user not found".into())
+            );
+            let proposal = propose(state, pr(1), "real".into(), Payload::Noop, 0).unwrap();
+            assert_eq!(
+                vote_on_proposal(state, 0, stranger, proposal, true, ""),
+                Err("no user found".into())
+            );
+            assert!(state.proposals[proposal as usize].bulletins.is_empty());
+
+            // the user can get rid of the unwanted wallet
+            state.unlink_cold_wallet(pr(1)).unwrap();
+            assert!(state.users[&id].cold_wallet.is_none());
+            assert!(!state.principals.contains_key(&stranger));
+        })
+    }
 
     #[test]
     fn test_proposal_canceling() {

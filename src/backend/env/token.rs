@@ -642,7 +642,7 @@ pub fn transfer(
 
     // Block transfers from controversial users (frozen accounts)
     if state
-        .principal_to_user(owner)
+        .principal_to_user_or_cold_wallet(owner)
         .map(|user| user.controversial())
         .unwrap_or(false)
     {
@@ -761,7 +761,10 @@ fn update_user_balance(state: &mut State, account: &Account, balance: Token) {
         return;
     }
     let principal = account.owner;
-    if let Some(user) = state.principal_to_user_mut(principal) {
+    let user_id = state
+        .principal_to_user_or_cold_wallet(principal)
+        .map(|user| user.id);
+    if let Some(user) = user_id.and_then(|id| state.users.get_mut(&id)) {
         if user.principal == principal {
             user.balance = balance
         } else if user.cold_wallet == Some(principal) {
@@ -963,9 +966,18 @@ pub fn transfer_from(
         }));
     }
 
+    // Same lock as in transfer(): a voter's balance is counted in open proposals
+    // and emergency release votes, so it must not move until those are resolved.
+    if state.voted_on_pending_proposal(from.owner) {
+        return Err(TransferFromError::GenericError(GenericError {
+            error_code: 1,
+            message: "transfers locked: a vote on a pending proposal detected".to_string(),
+        }));
+    }
+
     // Block transfers from controversial users' accounts (frozen accounts)
     if state
-        .principal_to_user(from.owner)
+        .principal_to_user_or_cold_wallet(from.owner)
         .map(|user| user.controversial())
         .unwrap_or(false)
     {
@@ -1767,6 +1779,71 @@ mod tests {
         )
         .unwrap();
         assert_eq!(state.users.get(&victim_id).unwrap().balance, 200);
+    }
+
+    #[test]
+    fn test_transfer_from_locked_after_vote() {
+        let mut state = State::default();
+        let voter = pr(0);
+        let spender = pr(1);
+        let sink = pr(2);
+        let voter_id = env::tests::create_user(&mut state, voter);
+        env::tests::insert_balance(&mut state, voter, 1000);
+
+        approve(
+            &mut state,
+            time(),
+            voter,
+            ApproveArgs {
+                from_subaccount: None,
+                spender: account(spender),
+                amount: 900,
+                expected_allowance: None,
+                expires_at: None,
+                fee: Some(1),
+                memo: None,
+                created_at_time: None,
+            },
+        )
+        .unwrap();
+
+        let pull = |state: &mut State| {
+            transfer_from(
+                state,
+                time(),
+                spender,
+                TransferFromArgs {
+                    spender_subaccount: None,
+                    from: account(voter),
+                    to: account(sink),
+                    amount: 100,
+                    fee: Some(1),
+                    memo: None,
+                    created_at_time: None,
+                },
+            )
+        };
+        let locked = Err(TransferFromError::GenericError(GenericError {
+            error_code: 1,
+            message: "transfers locked: a vote on a pending proposal detected".to_string(),
+        }));
+
+        // regular proposal vote
+        state.proposals.push(Proposal {
+            bulletins: vec![(voter_id, true, 999)],
+            status: Status::Open,
+            ..Default::default()
+        });
+        assert_eq!(pull(&mut state), locked);
+
+        // emergency release vote
+        state.proposals.clear();
+        state.emergency_votes.insert(voter, 999);
+        assert_eq!(pull(&mut state), locked);
+
+        // unlocked once nothing is pending
+        state.emergency_votes.clear();
+        assert!(pull(&mut state).is_ok());
     }
 
     #[test]

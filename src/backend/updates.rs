@@ -455,6 +455,10 @@ async fn add_post(
 ) -> Result<PostId, String> {
     let post_id = mutate(|state| {
         let extension: Option<Extension> = extension.map(|bytes| parse(&bytes));
+        // Proposal posts are only created by `proposals::propose`.
+        if matches!(extension, Some(Extension::Proposal(_))) {
+            return Err("invalid extension".into());
+        }
         Post::create(
             state,
             body,

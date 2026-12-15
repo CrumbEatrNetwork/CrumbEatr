@@ -136,7 +136,10 @@ impl Post {
     ) -> Self {
         // initialize all extensions properly
         if let Some(Extension::Poll(poll)) = &mut extension {
-            poll.votes.clear()
+            poll.votes.clear();
+            poll.voters.clear();
+            poll.weighted_by_karma.clear();
+            poll.weighted_by_tokens.clear();
         };
 
         Self {
@@ -577,6 +580,12 @@ impl Post {
         let costs = post.costs(state, blobs.len())
             + external_image_count as Credits * CONFIG.external_image_cost;
         post.valid(blobs)?;
+        // Check this before charging or indexing anything: errors don't roll back the state.
+        if let Some(Extension::Repost(post_id)) = post.extension.as_ref() {
+            if Post::get(state, post_id).is_none() {
+                return Err("reposted post not found".into());
+            }
+        }
         let future_id = state.next_post_id;
         let is_comment = parent.is_some();
         let excess_factor = user
@@ -968,6 +977,69 @@ mod tests {
         env::tests::{create_user, pr},
         STATE,
     };
+
+    #[test]
+    fn test_new_poll_has_no_votes() {
+        STATE.with(|cell| cell.replace(Default::default()));
+        mutate(|state| {
+            create_user(state, pr(0));
+            let poll = Poll {
+                options: vec!["A".into(), "B".into()],
+                deadline: 24,
+                votes: BTreeMap::from([(0, BTreeSet::from([5]))]),
+                voters: BTreeSet::from([5, 6]),
+                weighted_by_karma: BTreeMap::from([(0, 1000)]),
+                weighted_by_tokens: BTreeMap::from([(1, 1000)]),
+            };
+            let id = Post::create(
+                state,
+                "poll".into(),
+                &[],
+                pr(0),
+                0,
+                None,
+                None,
+                Some(Extension::Poll(poll)),
+            )
+            .unwrap();
+            let Some(Extension::Poll(poll)) = &Post::get(state, &id).unwrap().extension else {
+                panic!("no poll");
+            };
+            assert_eq!(poll.options.len(), 2);
+            assert!(poll.votes.is_empty());
+            assert!(poll.voters.is_empty());
+            assert!(poll.weighted_by_karma.is_empty());
+            assert!(poll.weighted_by_tokens.is_empty());
+        });
+    }
+
+    #[test]
+    fn test_repost_of_missing_post_changes_nothing() {
+        STATE.with(|cell| cell.replace(Default::default()));
+        mutate(|state| {
+            state.memory.init_test_api();
+            let id = create_user(state, pr(0));
+            let credits = state.users[&id].credits();
+            let next_post_id = state.next_post_id;
+            assert_eq!(
+                Post::create(
+                    state,
+                    "repost #tag".into(),
+                    &[],
+                    pr(0),
+                    0,
+                    None,
+                    None,
+                    Some(Extension::Repost(999_999)),
+                ),
+                Err("reposted post not found".into())
+            );
+            assert_eq!(state.users[&id].credits(), credits);
+            assert!(state.users[&id].posts.is_empty());
+            assert!(state.posts_with_tags.is_empty());
+            assert_eq!(state.next_post_id, next_post_id);
+        });
+    }
 
     #[test]
     fn test_post_archiving() {
