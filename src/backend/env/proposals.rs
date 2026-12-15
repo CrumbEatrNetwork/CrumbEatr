@@ -391,16 +391,17 @@ pub fn vote_on_proposal(
 }
 
 pub fn cancel_proposal(state: &mut State, caller: Principal, proposal_id: u32) {
-    let mut proposals = std::mem::take(&mut state.proposals);
-    let proposal = proposals
-        .get_mut(proposal_id as usize)
-        .expect("no proposals founds");
-    let user = state.principal_to_user(caller).expect("no user found");
-    // Proposer can cancel their own; user 0 can cancel any open proposal.
-    if proposal.status == Status::Open && (proposal.proposer == user.id || user.id == 0) {
-        proposal.status = Status::Cancelled;
+    // No mem::take and no panics: an out-of-range id or an unknown caller is a no-op, so this
+    // can never trap or disturb the proposal list.
+    let Some(user_id) = state.principal_to_user(caller).map(|user| user.id) else {
+        return;
+    };
+    if let Some(proposal) = state.proposals.get_mut(proposal_id as usize) {
+        // Proposer can cancel their own; user 0 can cancel any open proposal.
+        if proposal.status == Status::Open && (proposal.proposer == user_id || user_id == 0) {
+            proposal.status = Status::Cancelled;
+        }
     }
-    state.proposals = proposals;
 }
 
 pub(super) fn execute_proposal(
@@ -461,6 +462,23 @@ mod tests {
         assert_eq!(state.proposals.len(), 2);
         assert_eq!(state.proposals[1].id, 1);
         assert_eq!(state.proposals[1].status, Status::Cancelled);
+    }
+
+    #[test]
+    fn test_cancel_proposal_bad_id_or_stranger_is_noop() {
+        let state = &mut State::default();
+        state.proposals.push(Proposal {
+            id: 0,
+            status: Status::Open,
+            ..Default::default()
+        });
+        // out-of-range id: no panic, list intact, proposal still open
+        cancel_proposal(state, pr(9), 999);
+        assert_eq!(state.proposals.len(), 1);
+        assert_eq!(state.proposals[0].status, Status::Open);
+        // unregistered caller cannot cancel
+        cancel_proposal(state, pr(9), 0);
+        assert_eq!(state.proposals[0].status, Status::Open);
     }
 
     #[test]
