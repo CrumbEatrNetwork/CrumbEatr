@@ -70,23 +70,50 @@ const themes: { [name: string]: Theme } = {
     },
 };
 
-export const applyTheme = (palette: Theme) => {
-    const effPalette: Theme = palette ? palette : themes["black"];
-    effPalette.light_background =
-        "#" + shade(effPalette.background, effPalette.light_factor || 3);
-    effPalette.dark_background =
-        "#" + shade(effPalette.background, effPalette.dark_factor || -5);
-    effPalette.frame = "#" + shade(effPalette.background, 10);
-    effPalette.visited_clickable = "#" + shade(effPalette.clickable, -20);
-    effPalette.frame = effPalette.frame || effPalette.dark_background;
+const isColor = (value: any) =>
+    typeof value == "string" && /^(#[0-9a-f]{3,8}|[a-z]{1,30})$/i.test(value);
+
+export const parseTheme = (json?: string): Theme | undefined => {
+    try {
+        return json ? JSON.parse(json) : undefined;
+    } catch (e) {
+        console.error("Failed to parse a theme:", e);
+        return undefined;
+    }
+};
+
+// Themes of realms are created by other users and become a part of our stylesheet. That's why we only
+// use the fields we know, and only if they really contain a color.
+const palette = (theme: Theme): { [name: string]: string } => {
+    const color = (name: string): string =>
+        isColor(theme[name]) ? theme[name] : themes["black"][name];
+    const background = color("background");
+    const clickable = color("clickable");
+    return {
+        text: color("text"),
+        background,
+        code: color("code"),
+        clickable,
+        accent: color("accent"),
+        light_background:
+            "#" + shade(background, Number(theme.light_factor) || 3),
+        dark_background:
+            "#" + shade(background, Number(theme.dark_factor) || -5),
+        frame: "#" + shade(background, 10),
+        visited_clickable: "#" + shade(clickable, -20),
+    };
+};
+
+export const applyTheme = (theme?: Theme) => {
+    const colors = palette(theme || themes["black"]);
     const styleNode = document.getElementById("style");
     if (!styleNode) return;
-    styleNode.innerText = Object.keys(effPalette).reduce(
-        (acc, color) => acc.replaceAll(`$${color}`, effPalette[color]),
-        template,
+    styleNode.innerText = template.replace(
+        /\$([a-z_]+)/g,
+        (variable: string, name: string) => colors[name] || variable,
     );
     const element = document.getElementsByName("theme-color")[0];
-    if (element) element.setAttribute("content", effPalette.background);
+    if (element) element.setAttribute("content", colors.background);
 };
 
 const hasCustomThemeBalance = (): boolean => {
@@ -107,16 +134,7 @@ export const setTheme = (name: string) => {
             applyTheme(themes["black"]);
             return;
         }
-        const customThemeJson = window.user?.settings?.custom_theme;
-        if (customThemeJson) {
-            try {
-                applyTheme(JSON.parse(customThemeJson));
-                return;
-            } catch (e) {
-                console.error("Failed to parse custom theme:", e);
-            }
-        }
-        applyTheme(themes["black"]);
+        applyTheme(parseTheme(window.user?.settings?.custom_theme));
         return;
     }
     applyTheme(getTheme(name));
@@ -134,9 +152,8 @@ export const setRealmUI = (realm: string) => {
     if (window.user && window.user.settings.overrideRealmColors == "true")
         return;
     window.api.query("realms", [realm]).then((result: any) => {
-        let realm = result[0];
-        let realmTheme = realm.theme;
-        if (realmTheme) applyTheme(JSON.parse(realmTheme));
+        const theme = parseTheme(result?.[0]?.theme);
+        if (theme) applyTheme(theme);
         else setUI(true);
     });
 };

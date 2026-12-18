@@ -68,6 +68,7 @@ pub fn search(state: &State, mut query: String) -> Vec<SearchResult> {
             let realm_id = &realm[1..].to_uppercase();
             users(user_name_prefix.to_string())
                 .flat_map(|user| user.posts(state, 0, true))
+                .take_while(within_query_budget)
                 .filter_map(
                     |Post {
                          id,
@@ -102,6 +103,7 @@ pub fn search(state: &State, mut query: String) -> Vec<SearchResult> {
             let realm_id = &realm[1..].to_uppercase();
             users(user_name_prefix.to_string())
                 .flat_map(|user| user.posts(state, 0, true))
+                .take_while(within_query_budget)
                 .filter_map(
                     |Post {
                          id,
@@ -129,6 +131,7 @@ pub fn search(state: &State, mut query: String) -> Vec<SearchResult> {
         [user_name_prefix, word] if user_name_prefix.starts_with('@') => {
             users(user_name_prefix.to_string())
                 .flat_map(|user| user.posts(state, 0, true))
+                .take_while(within_query_budget)
                 .filter_map(|Post { id, body, user, .. }| {
                     let search_body = body.to_lowercase();
                     if let Some(i) = search_body.find(word) {

@@ -24,6 +24,8 @@ import { STAGING_MODE } from "./env";
 import { User as UserType } from "./types";
 import { Wallet } from "./wallet";
 import { Links } from "./landing";
+// @ts-ignore
+import logo from "../assets/logo.min.svg";
 
 let interval: any = null;
 
@@ -55,12 +57,6 @@ export const Header = ({
                   ).length
                 : 0,
         );
-    React.useEffect(() => {
-        const logo = document.getElementById("logo");
-        if (!logo) return;
-        // Safe to use innerHTML: logo comes from backend CONFIG constant, not user input
-        logo.innerHTML = window.backendCache.config.logo;
-    }, []);
     React.useEffect(() => {
         toggleUserSection(false);
         toggleRealms(false);
@@ -100,6 +96,8 @@ export const Header = ({
                     id="logo"
                     className="left_half_spaced"
                     data-testid="home-page-link"
+                    // This has to be a part of the app: raw HTML from a server could contain scripts.
+                    dangerouslySetInnerHTML={{ __html: logo }}
                 ></a>
                 <div className="vcentered max_width_col flex_ended">
                     {!subtle && (
@@ -247,7 +245,10 @@ const UserSection = ({ user }: { user: UserType }) => {
                         title="LOGOUT"
                         className="icon_link"
                         href=""
-                        onClick={logout}
+                        onClick={(event) => {
+                            event.preventDefault();
+                            logout();
+                        }}
                     >
                         <Logout /> LOGOUT
                     </a>

@@ -14,14 +14,10 @@ pub fn set_index_metadata(body: &[u8]) -> Vec<u8> {
 }
 
 fn truncate(s: &str, max_chars: usize) -> String {
-    match s.char_indices().nth(max_chars) {
-        None => s.to_string(),
-        Some((idx, _)) => {
-            let mut truncated_string = s[..idx - 3].to_string();
-            truncated_string.push_str("...");
-            truncated_string
-        }
+    if s.chars().nth(max_chars).is_none() {
+        return s.to_string();
     }
+    s.chars().take(max_chars - 3).chain("...".chars()).collect()
 }
 
 pub fn set_metadata(
@@ -59,4 +55,20 @@ pub fn set_metadata(
         .replace(r#"<meta name="mark" content="OG"/>"#, &metadata)
         .as_bytes()
         .to_vec()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_truncate() {
+        for text in ["", "short", "0123456789", "äöüß👩‍🚀"] {
+            assert_eq!(truncate(text, 10), text);
+        }
+        assert_eq!(truncate("0123456789a", 10), "0123456...");
+        // characters consisting of multiple bytes at the cut
+        assert_eq!(truncate(&"日".repeat(11), 10), "日日日日日日日...");
+        assert_eq!(truncate(&"🎉".repeat(500), 160).chars().count(), 160);
+    }
 }

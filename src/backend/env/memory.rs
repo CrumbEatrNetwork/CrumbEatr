@@ -126,32 +126,36 @@ impl Memory {
         self.posts.init(Rc::clone(&self.api_ref));
     }
 
+    /// Every call creates a new memory, because tests run in parallel.
     #[cfg(test)]
     pub fn init_test_api(&mut self) {
-        static mut MEM: Vec<u8> = Vec::new();
-        let mem_grow = |n| unsafe {
-            MEM.resize(MEM.len() + n as usize, 0);
-            Ok(0)
-        };
-        let mem_end = || unsafe { MEM.len() as u64 };
-        let write_bytes = |offset, bytes: &[u8]| unsafe {
-            // Defensive resize: ensure Vec is large enough before writing
-            // This makes the test memory behave like IC stable memory
-            let required_size = offset as usize + bytes.len();
-            if MEM.len() < required_size {
-                MEM.resize(required_size, 0);
-            }
-            MEM[offset as usize..offset as usize + bytes.len()].copy_from_slice(bytes);
-        };
-        let read_bytes = |offset, bytes: &mut [u8]| unsafe {
-            bytes.copy_from_slice(&MEM[offset as usize..offset as usize + bytes.len()]);
-        };
-
+        let memory: Rc<RefCell<Vec<u8>>> = Default::default();
+        let (grown, measured, written, read) = (
+            Rc::clone(&memory),
+            Rc::clone(&memory),
+            Rc::clone(&memory),
+            memory,
+        );
         self.set_test_api(
-            Box::new(mem_grow),
-            Box::new(mem_end),
-            Box::new(write_bytes),
-            Box::new(read_bytes),
+            Box::new(move |n| {
+                let mut memory = grown.borrow_mut();
+                let size = memory.len() + n as usize;
+                memory.resize(size, 0);
+                Ok(0)
+            }),
+            Box::new(move || measured.borrow().len() as u64),
+            Box::new(move |offset, bytes| {
+                let mut memory = written.borrow_mut();
+                let (start, end) = (offset as usize, offset as usize + bytes.len());
+                if memory.len() < end {
+                    memory.resize(end, 0);
+                }
+                memory[start..end].copy_from_slice(bytes);
+            }),
+            Box::new(move |offset, bytes| {
+                let start = offset as usize;
+                bytes.copy_from_slice(&read.borrow()[start..start + bytes.len()]);
+            }),
         );
     }
 }

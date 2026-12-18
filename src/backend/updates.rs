@@ -5,8 +5,9 @@ use env::{
     // canisters::ALPS_CANISTER_ID,  // Used by consolidate_controversial_tokens
     config::CONFIG,
     parse_amount,
-    post::{Extension, Post, PostId},
+    post::{content_size, unique_blobs, Extension, Post, PostId},
     proposals::{Release, Reward},
+    storage::Storage,
     // token::{Transaction, TransactionKind},  // Used by consolidate_controversial_tokens
     user::{Draft, User, UserId},
     State,
@@ -14,7 +15,7 @@ use env::{
 use ic_cdk::{
     api::{
         self,
-        call::{arg_data_raw, reply_raw},
+        call::{arg_data_raw, arg_data_raw_size, reply_raw},
         performance_counter,
     },
     spawn,
@@ -148,6 +149,7 @@ fn vote_on_report() {
         let (domain, id, vote): (String, u64, bool) = parse(&arg_data_raw());
         reply(state.vote_on_report(caller(), domain, id, vote))
     });
+    spawn(Storage::erase_images());
 }
 
 #[export_name = "canister_update clear_notifications"]
@@ -159,6 +161,11 @@ fn clear_notifications() {
         }
         reply_raw(&[]);
     })
+}
+
+#[update]
+fn expect_cold_wallet(wallet: Principal) -> Result<(), String> {
+    mutate(|state| state.expect_cold_wallet(caller(), wallet))
 }
 
 #[update]
@@ -208,30 +215,6 @@ fn migrate() {
     reply(mutate(|state| state.migrate(caller(), principal)));
 }
 
-#[export_name = "canister_update request_principal_change"]
-fn request_principal_change() {
-    let principal: String = parse(&arg_data_raw());
-    mutate(|state| {
-        let principal = Principal::from_text(principal).expect("can't parse principal");
-        if principal == Principal::anonymous() || state.principals.contains_key(&principal) {
-            return;
-        }
-        let caller = caller();
-        state
-            .principal_change_requests
-            .retain(|_, principal| principal != &caller);
-        if state.principal_change_requests.len() <= 500 {
-            state.principal_change_requests.insert(principal, caller);
-        }
-    });
-    reply_raw(&[]);
-}
-
-#[export_name = "canister_update confirm_principal_change"]
-fn confirm_principal_change() {
-    reply(mutate(|state| state.change_principal(caller())));
-}
-
 #[export_name = "canister_update update_user"]
 fn update_user() {
     let (new_name, about, filter, governance, show_posts_in_realms): (
@@ -259,7 +242,13 @@ fn update_user_settings() {
 
 #[export_name = "canister_update create_user"]
 fn create_user() {
-    let (name, invite): (String, Option<String>) = parse(&arg_data_raw());
+    let (name, invite, public_key): (String, Option<String>, String) = parse(&arg_data_raw());
+    // Local builds and their tests use other logins too.
+    if !cfg!(feature = "dev") && !access::uses_internet_identity(caller(), &public_key) {
+        return reply(Err::<(), _>(
+            "please sign in with Internet Identity to create an account",
+        ));
+    }
     spawn(async {
         reply(State::create_user(caller(), name, invite).await);
     });
@@ -270,6 +259,7 @@ fn transfer_credits() {
     let (recipient, amount): (UserId, Credits) = parse(&arg_data_raw());
     reply(mutate(|state| {
         let sender = state.principal_to_user(caller()).expect("no user found");
+        sender.check_probation(time(), "send credits")?;
         let recipient_name = &state.users.get(&recipient).expect("no user found").name;
         state.credit_transfer(
             sender.id,
@@ -305,7 +295,7 @@ fn mint_credits() {
 #[export_name = "canister_update create_invite"]
 fn create_invite() {
     let credits: Credits = parse(&arg_data_raw());
-    mutate(|state| reply(state.create_invite(caller(), credits)));
+    spawn(async move { reply(State::create_invite(caller(), credits).await) });
 }
 
 #[export_name = "canister_update propose_add_realm_controller"]
@@ -434,7 +424,8 @@ fn vote_on_proposal() {
             vote,
             &data,
         ))
-    })
+    });
+    State::install_release_soon();
 }
 
 #[export_name = "canister_update cancel_proposal"]
@@ -442,6 +433,12 @@ fn cancel_proposal() {
     let proposal_id: u32 = parse(&arg_data_raw());
     mutate(|state| proposals::cancel_proposal(state, caller(), proposal_id));
     reply(());
+}
+
+// Has to be called first by every method that accepts a lot of data.
+fn count_upload() -> Result<(), String> {
+    let bytes = arg_data_raw_size();
+    mutate(|state| state.count_upload(caller(), bytes))
 }
 
 #[update]
@@ -453,81 +450,77 @@ async fn add_post(
     realm: Option<RealmId>,
     extension: Option<Blob>,
 ) -> Result<PostId, String> {
-    let post_id = mutate(|state| {
-        let extension: Option<Extension> = extension.map(|bytes| parse(&bytes));
-        // Proposal posts are only created by `proposals::propose`.
-        if matches!(extension, Some(Extension::Proposal(_))) {
-            return Err("invalid extension".into());
+    count_upload()?;
+    create_post(caller(), body, blobs, parent, realm, extension).await
+}
+
+async fn create_post(
+    caller: Principal,
+    body: String,
+    blobs: Vec<(String, Blob)>,
+    parent: Option<PostId>,
+    realm: Option<RealmId>,
+    extension: Option<Blob>,
+) -> Result<PostId, String> {
+    let blobs = unique_blobs(blobs);
+    let size = content_size(&body, &blobs);
+    let extension: Option<Extension> = match extension {
+        Some(bytes) => {
+            Some(serde_json::from_slice(&bytes).map_err(|_| "invalid extension".to_string())?)
         }
-        Post::create(
+        None => None,
+    };
+    // Proposal posts are only created by `proposals::propose`.
+    if matches!(extension, Some(Extension::Proposal(_))) {
+        return Err("invalid extension".into());
+    }
+    let post_id = mutate(|state| {
+        // Images are stored in another canister.
+        if !blobs.is_empty() {
+            state.accepts_new_calls()?;
+        }
+        let post_id = Post::create(
             state,
             body,
             &blobs,
-            caller(),
+            caller,
             api::time(),
             parent,
             realm,
             extension,
-        )
+        )?;
+        state.settle_upload(caller, size);
+        Ok::<_, String>(post_id)
     })?;
-    let call_name = format!("blobs_storing_for_{}", post_id);
-    canisters::open_call(&call_name);
-    let result = Post::save_blobs(post_id, blobs).await;
-    canisters::close_call(&call_name);
-    result.map(|_| post_id)
+    if !blobs.is_empty() {
+        let _call = canisters::open_call(&format!("blobs_storing_for_{}", post_id))?;
+        Post::save_blobs(post_id, blobs).await?;
+    }
+    Ok(post_id)
 }
 
 #[update]
 /// This method initiates an asynchronous post creation.
-fn add_post_data(body: String, realm: Option<RealmId>, extension: Option<Blob>) {
-    // Validate sizes before storing draft
-    let realm_len = realm.as_ref().map(|id| id.len()).unwrap_or_default();
-    let blob_len = extension
-        .as_ref()
-        .map(|blob| blob.len())
-        .unwrap_or_default();
-    if blob_len > CONFIG.max_blob_size_bytes || realm_len > CONFIG.max_realm_name {
-        return;
-    }
-
-    mutate(|state| {
-        if let Some(user) = state.principal_to_user_mut(caller()) {
-            user.draft = Some(Draft {
-                body,
-                realm,
-                extension,
-                blobs: Default::default(),
-            });
-        };
-    })
+fn add_post_data(
+    body: String,
+    realm: Option<RealmId>,
+    extension: Option<Blob>,
+) -> Result<(), String> {
+    count_upload()?;
+    mutate(|state| state.create_draft(caller(), body, realm, extension, time()))
 }
 
 #[update]
 /// This method adds a blob to a post being created
 fn add_post_blob(id: String, blob: Blob) -> Result<(), String> {
-    // Validate blob: must not be empty and must not exceed max size
-    if blob.is_empty() || blob.len() > CONFIG.max_blob_size_bytes {
-        return Err("blob too big".into());
-    }
-
-    mutate(|state| {
-        if let Some(user) = state.principal_to_user_mut(caller()) {
-            let credits = user.credits();
-            if let Some(draft) = user.draft.as_mut() {
-                if credits < (draft.blobs.len() + 1) as u64 * CONFIG.blob_cost {
-                    user.draft.take();
-                    return;
-                }
-                draft.blobs.push((id, blob))
-            }
-        }
-    });
-    Ok(())
+    count_upload()?;
+    mutate(|state| state.add_draft_blob(caller(), id, blob))
 }
 
 #[update]
 /// Sets the caller's avatar. `blob` is a center-cropped square JPEG produced by the frontend.
 async fn set_avatar(blob: Blob) -> Result<(), String> {
+    count_upload()?;
     State::set_avatar(caller(), blob.into_vec()).await
 }
 
@@ -540,20 +533,14 @@ fn remove_avatar() -> Result<(), String> {
 #[update]
 /// This method finalizes the post creation.
 async fn commit_post() -> Result<PostId, String> {
-    if let Some(Some(Draft {
+    let Draft {
         body,
         realm,
         extension,
         blobs,
-    })) = mutate(|state| {
-        state
-            .principal_to_user_mut(caller())
-            .map(|user| user.draft.take())
-    }) {
-        add_post(body, blobs, None, realm, extension).await
-    } else {
-        Err("no post data found".into())
-    }
+        ..
+    } = mutate(|state| state.take_draft(caller())).ok_or("no post data found")?;
+    create_post(caller(), body, blobs, None, realm, extension).await
 }
 
 #[update]
@@ -564,15 +551,22 @@ async fn edit_post(
     patch: String,
     realm: Option<RealmId>,
 ) -> Result<(), String> {
+    count_upload()?;
     Post::edit(id, body, blobs, patch, realm, caller(), api::time()).await
 }
 
 #[export_name = "canister_update delete_post"]
 fn delete_post() {
-    mutate(|state| {
-        let (post_id, versions): (PostId, Vec<String>) = parse(&arg_data_raw());
-        reply(state.delete_post(caller(), post_id, versions))
-    });
+    let bytes = arg_data_raw_size();
+    reply(count_upload().and_then(|_| {
+        let (post_id, versions): (PostId, Vec<String>) = try_parse(&arg_data_raw())?;
+        mutate(|state| {
+            state.delete_post(caller(), post_id, versions)?;
+            state.settle_upload(caller(), bytes);
+            Ok(())
+        })
+    }));
+    spawn(Storage::erase_images());
 }
 
 #[export_name = "canister_update toggle_bookmark"]
@@ -592,8 +586,10 @@ fn toggle_following_post() {
     let post_id: PostId = parse(&arg_data_raw());
     let user_id = read(|state| state.principal_to_user(caller()).expect("no user found").id);
     reply(
-        mutate(|state| Post::mutate(state, &post_id, |post| Ok(post.toggle_following(user_id))))
-            .unwrap_or_default(),
+        mutate(|state| {
+            Post::mutate_in_place(state, &post_id, |post| Ok(post.toggle_following(user_id)))
+        })
+        .unwrap_or_default(),
     )
 }
 
@@ -618,10 +614,11 @@ fn toggle_following_feed() {
 
 #[export_name = "canister_update edit_realm"]
 fn edit_realm() {
-    mutate(|state| {
-        let (name, realm): (String, Realm) = parse(&arg_data_raw());
-        reply(state.edit_realm(caller(), name, realm))
-    })
+    // Changing a realm is free, so this data always counts as an unpaid upload.
+    reply(count_upload().and_then(|_| {
+        let (name, realm): (String, Realm) = try_parse(&arg_data_raw())?;
+        mutate(|state| state.edit_realm(caller(), name, realm))
+    }));
 }
 
 #[export_name = "canister_update realm_clean_up"]
@@ -634,10 +631,15 @@ fn realm_clean_up() {
 
 #[export_name = "canister_update create_realm"]
 fn create_realm() {
-    mutate(|state| {
-        let (name, realm): (String, Realm) = parse(&arg_data_raw());
-        reply(state.create_realm(caller(), name, realm))
-    })
+    let bytes = arg_data_raw_size();
+    reply(count_upload().and_then(|_| {
+        let (name, realm): (String, Realm) = try_parse(&arg_data_raw())?;
+        mutate(|state| {
+            state.create_realm(caller(), name, realm)?;
+            state.settle_upload(caller(), bytes);
+            Ok(())
+        })
+    }));
 }
 
 #[export_name = "canister_update toggle_realm_membership"]
@@ -692,8 +694,7 @@ async fn set_emergency_release(binary: ByteBuf) {
         {
             return;
         }
-        state.emergency_binary = binary.to_vec();
-        state.emergency_votes.clear();
+        state.set_emergency_release(binary.into_vec(), time());
     });
 }
 
@@ -717,7 +718,8 @@ fn confirm_emergency_release() {
             }
         }
         reply_raw(&[]);
-    })
+    });
+    State::install_release_soon();
 }
 
 // This function is the last resort of triggering the emergency upgrade and is expected to be used.

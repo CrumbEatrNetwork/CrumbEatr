@@ -29,6 +29,7 @@ import {
     getRealmsData,
     expandUser,
     ArrowDown,
+    failed,
 } from "./common";
 import {
     reaction2icon,
@@ -144,10 +145,7 @@ export const PostView = ({
             [],
             [],
         );
-        if (result.Err) {
-            alert(`Error: ${result.Err}`);
-            return false;
-        }
+        if (failed(result)) return false;
         const commentId = result.Ok;
         post.children.push(Number(commentId));
         post.tree_size += 1;
@@ -592,14 +590,14 @@ const PostInfo = ({
                                         "Please specify the reason for moving the post out of its realm.",
                                         "rules violation",
                                     );
-                                    realmMoveOutCallback();
+                                    if (!reason) return;
                                     const response = await window.api.call<any>(
                                         "realm_clean_up",
                                         post.id,
                                         reason,
                                     );
-                                    if ("Err" in response)
-                                        alert(`Error: ${response.Err}`);
+                                    if (!failed(response))
+                                        realmMoveOutCallback();
                                 }}
                                 label={<Close />}
                             />
@@ -680,15 +678,17 @@ const PostInfo = ({
                                         label={<Trash />}
                                     />
                                 )}
-                                <button
-                                    title="Edit"
-                                    className="max_width_col"
-                                    onClick={() =>
-                                        (location.href = `/#/edit/${post.id}`)
-                                    }
-                                >
-                                    <Edit />
-                                </button>
+                                {post.hashes.length == 0 && (
+                                    <button
+                                        title="Edit"
+                                        className="max_width_col"
+                                        onClick={() =>
+                                            (location.href = `/#/edit/${post.id}`)
+                                        }
+                                    >
+                                        <Edit />
+                                    </button>
+                                )}
                             </>
                         )}
                     </>
@@ -1035,7 +1035,8 @@ const objectReduce = (
 export const filesToUrls = (files: { [id: string]: [number, number] }) =>
     Object.keys(files).reduce(
         (acc, key) => {
-            const [id, bucketId] = key.split("@");
+            const pos = key.lastIndexOf("@");
+            const [id, bucketId] = [key.slice(0, pos), key.slice(pos + 1)];
             const [offset, len] = files[key];
             acc[id] = bucket_image_url(bucketId, offset, len);
             return acc;

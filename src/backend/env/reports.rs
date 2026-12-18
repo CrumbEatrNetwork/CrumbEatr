@@ -24,9 +24,11 @@ impl Report {
         self.confirmed_by.len() < self.rejected_by.len()
     }
 
-    pub fn pending_or_recently_confirmed(&self) -> bool {
-        !self.closed
-            || !self.rejected() && self.timestamp + CONFIG.user_report_validity_days * DAY >= time()
+    /// Open reports have no consequences for the reported user, because everyone can create them.
+    pub fn recently_confirmed(&self) -> bool {
+        self.closed
+            && self.confirmed_by.len() > self.rejected_by.len()
+            && self.timestamp + CONFIG.user_report_validity_days * DAY >= time()
     }
 
     pub fn vote(
@@ -51,10 +53,15 @@ impl Report {
         } else {
             self.rejected_by.push(arbiter);
         }
-        let votes = self.confirmed_by.len().max(self.rejected_by.len()) as u16;
+        let (confirmed, rejected) = (self.confirmed_by.len(), self.rejected_by.len());
+        let enough_votes = confirmed.max(rejected) * 100
+            >= CONFIG.report_confirmation_percentage as usize * arbiters;
         Ok(
-            if votes * 100 >= CONFIG.report_confirmation_percentage * arbiters as u16 {
+            // A tie decides nothing. It's only possible if there are fewer arbiters than before.
+            if enough_votes && confirmed != rejected {
                 self.closed = true;
+                // The consequences start with the decision.
+                self.timestamp = time();
                 if self.rejected() {
                     ReportState::Rejected
                 } else {
@@ -84,8 +91,10 @@ pub fn finalize_report(
             format!("moderation penalty for {}", subject),
         );
         user.arbiter = false;
+        user.dev = false;
         user.active_weeks = 0;
         let unit = penalty.min(user.credits()) / 2;
+        state.update_dao_realm_controllers();
         let reporter = state
             .users
             .get_mut(&report.reporter)
@@ -108,7 +117,9 @@ pub fn finalize_report(
         confirmed_user_report = domain == "misbehaviour";
         state.logger.info(format!(
             "Report of {} was confirmed by `{}%` of arbiters: {}",
-            subject, CONFIG.report_confirmation_percentage, &report.reason
+            subject,
+            CONFIG.report_confirmation_percentage,
+            quote(&report.reason, MAX_QUOTED_REASON_LENGTH)
         ));
         (user_id, unit)
     } else {
@@ -173,6 +184,143 @@ mod tests {
 
     use super::*;
     use crate::{env::tests::*, mutate, STATE};
+
+    #[test]
+    fn test_consequences_of_user_reports() {
+        STATE.with(|cell| cell.replace(Default::default()));
+        mutate(|state| {
+            state
+                .realms
+                .insert(CONFIG.dao_realm.into(), Default::default());
+            for i in 0..10 {
+                create_user(state, pr(i));
+                insert_balance(state, pr(i), 100 * token::base());
+            }
+            for id in 0..8 {
+                state.users.get_mut(&id).unwrap().arbiter = true;
+            }
+            state.update_dao_realm_controllers();
+            let (reporter, target) = (9, 3);
+            let user = state.users.get_mut(&target).unwrap();
+            user.dev = true;
+            user.change_rewards(10 - user.rewards(), "");
+
+            let report = |state: &mut State, reporter: u8, target| {
+                state.report(pr(reporter), "misbehaviour".into(), target, "reason".into())
+            };
+            let vote = |state: &mut State, arbiter, vote| {
+                state
+                    .vote_on_report(pr(arbiter), "misbehaviour".into(), target, vote)
+                    .unwrap()
+            };
+            let send = |state: &mut State, time| {
+                token::transfer(
+                    state,
+                    time,
+                    pr(target as u8),
+                    token::TransferArgs {
+                        from_subaccount: None,
+                        to: account(pr(8)),
+                        amount: 1,
+                        fee: Some(1),
+                        memo: None,
+                        created_at_time: None,
+                    },
+                )
+            };
+            let status = |state: &State| {
+                let user = &state.users[&target];
+                let realm = &state.realms[CONFIG.dao_realm];
+                (
+                    user.arbiter,
+                    user.dev,
+                    user.controlled_realms.contains(CONFIG.dao_realm),
+                    realm.controllers.contains(&target),
+                )
+            };
+
+            assert_eq!(
+                report(state, target as u8, target),
+                Err("you cannot report yourself".into())
+            );
+
+            // An open report changes nothing, even after the election
+            report(state, reporter, target).unwrap();
+            assert!(!state.users[&target].frozen());
+            assert_eq!(status(state), (true, true, true, true));
+            send(state, 1).unwrap();
+
+            // Rejected by two arbiters
+            vote(state, 4, false);
+            vote(state, 5, false);
+            assert!(!state.users[&target].frozen());
+            assert_eq!(status(state), (true, true, true, true));
+            assert_eq!(state.users[&target].rewards(), 10);
+            // The false report costs rewards, but doesn't freeze anything
+            let user = &state.users[&(reporter as UserId)];
+            assert!(user.rewards() < 0);
+            assert!(user.controversial());
+            assert!(!user.frozen());
+            token::transfer(
+                state,
+                2,
+                pr(reporter),
+                token::TransferArgs {
+                    from_subaccount: None,
+                    to: account(pr(8)),
+                    amount: 1,
+                    fee: Some(1),
+                    memo: None,
+                    created_at_time: None,
+                },
+            )
+            .unwrap();
+
+            // Confirmed by two arbiters
+            report(state, 8, target).unwrap();
+            vote(state, 4, true);
+            assert!(!state.users[&target].frozen());
+            vote(state, 5, true);
+            assert!(state.users[&target].frozen());
+            assert_eq!(status(state), (false, false, false, false));
+            assert_eq!(state.users[&target].credits(), 0);
+            assert!(send(state, 3).is_err());
+            // Nobody can end this with another report
+            assert!(report(state, 8, target).is_err());
+            assert!(state.users[&target].frozen());
+            assert!(send(state, 4).is_err());
+
+            // Founders always control the DAO realm
+            assert_eq!(
+                state.realms[CONFIG.dao_realm].controllers,
+                vec![0, 1, 2, 4, 5, 6, 7].into_iter().collect()
+            );
+            for id in [0, 2] {
+                state.users.get_mut(&id).unwrap().arbiter = false;
+                assert!(report(state, 8, id).is_err());
+            }
+            state.update_dao_realm_controllers();
+            assert_eq!(
+                state.realms[CONFIG.dao_realm].controllers,
+                vec![0, 1, 2, 4, 5, 6, 7].into_iter().collect()
+            );
+        })
+    }
+
+    #[test]
+    fn test_ties_decide_nothing() {
+        let mut report = Report::default();
+        assert!(matches!(report.vote(10, 1, true), Ok(ReportState::Open)));
+        // There are only 5 arbiters left, so one vote would be enough
+        assert!(matches!(report.vote(5, 2, false), Ok(ReportState::Open)));
+        assert!(!report.closed);
+        assert!(!report.recently_confirmed());
+        assert!(matches!(
+            report.vote(5, 3, true),
+            Ok(ReportState::Confirmed)
+        ));
+        assert!(report.recently_confirmed());
+    }
 
     #[test]
     fn test_reporting() {
@@ -258,8 +406,10 @@ mod tests {
                 .report(reporter, "post".into(), post_id, String::new())
                 .unwrap();
 
+            // nothing happens to the author until the report is confirmed
             let post_author = state.principal_to_user_mut(pr(0)).unwrap();
-            assert!(post_author.post_reports.contains_key(&post_id));
+            assert!(!post_author.post_reports.contains_key(&post_id));
+            assert!(!post_author.controversial());
 
             // make sure the reporter is correct
             let p = Post::get(state, &post_id).unwrap();
@@ -331,8 +481,14 @@ mod tests {
             assert!(report.closed);
             assert_eq!(&p.body, "");
             let post_author = state.principal_to_user_mut(pr(0)).unwrap();
-            // The report is still pending
             assert!(post_author.post_reports.contains_key(&post_id));
+            assert!(post_author.controversial());
+
+            // deleted posts can't be reported
+            assert_eq!(
+                state.report(reporter, "post".into(), post_id, String::new()),
+                Err("post deleted".into())
+            );
 
             let user = state.users.get(&u1).unwrap();
             assert_eq!(
@@ -402,7 +558,7 @@ mod tests {
                 .unwrap();
 
             let post_author = state.principal_to_user_mut(pr(100)).unwrap();
-            assert!(post_author.post_reports.contains_key(&post_id));
+            assert!(!post_author.controversial());
 
             let p = Post::get(state, &post_id).unwrap();
             let report = &p.report.clone().unwrap();

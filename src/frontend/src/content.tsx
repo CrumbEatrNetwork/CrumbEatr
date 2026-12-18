@@ -1,6 +1,6 @@
 import * as React from "react";
 import ReactMarkdown from "react-markdown";
-import { ArrowDown, RealmSpan, timeAgo } from "./common";
+import { ArrowDown, externalImages, RealmSpan, timeAgo } from "./common";
 import remarkGfm from "remark-gfm";
 import { BlogTitle } from "./types";
 import { previewImg } from "./image_preview";
@@ -70,6 +70,7 @@ export const Content = ({
     urls,
     collapse,
     preview,
+    linksOnly,
     primeMode,
     classNameArg,
 }: {
@@ -79,9 +80,13 @@ export const Content = ({
     urls?: { [id: string]: string };
     collapse?: boolean;
     preview?: boolean;
+    // For texts shown to people who didn't ask for them: nothing is loaded from other servers
+    // without a click, so nobody can use them to find out IP addresses.
+    linksOnly?: boolean;
     primeMode?: boolean;
     classNameArg?: string;
 }) => {
+    const body = value;
     value = linkTagsAndUsers(value);
 
     if (!post)
@@ -90,7 +95,8 @@ export const Content = ({
                 <ReactMarkdown
                     components={
                         {
-                            a: linkRenderer(preview),
+                            a: linkRenderer(preview || linksOnly),
+                            ...(linksOnly && { img: imageLink(true) }),
                         } as unknown as any
                     }
                     children={value}
@@ -119,20 +125,46 @@ export const Content = ({
         else if (words < 100) className += " enlarged_text";
     }
 
-    return React.useMemo(
-        () => (
+    return React.useMemo(() => {
+        const images = externalImages(body).map(normalizeUrl);
+        return (
             <>
-                {markdownizer(value, urls || {}, blogTitle, preview, className)}
+                {markdownizer(
+                    value,
+                    urls || {},
+                    images,
+                    blogTitle,
+                    preview,
+                    className,
+                )}
                 {shortened &&
                     (collapse ? (
                         <ArrowDown />
                     ) : (
-                        markdownizer(extValue, urls || {}, undefined, preview)
+                        markdownizer(
+                            extValue,
+                            urls || {},
+                            images,
+                            undefined,
+                            preview,
+                        )
                     ))}
             </>
-        ),
-        [value, extValue, urls, collapse],
-    );
+        );
+    }, [value, extValue, urls, collapse]);
+};
+
+// The markdown parser removes escapes from URLs and encodes special characters.
+const normalizeUrl = (url: string) => {
+    const unescaped = url
+        .replace(/\\([!-\/:-@[-`{-~])/g, "$1")
+        .replace(/&amp;/g, "&");
+    try {
+        // Encoded slashes have to stay encoded: they are not a part of the host.
+        return decodeURI(unescaped);
+    } catch (_) {
+        return unescaped;
+    }
 };
 
 const isALink = (val: string) =>
@@ -152,12 +184,38 @@ const extractTweetId = (value: unknown): string | null => {
     return match ? match[3] : null;
 };
 
+const isInternal = (url: URL) =>
+    window.backendCache.config.domains.some(
+        (domain) =>
+            url.hostname == domain || url.hostname.endsWith(`.${domain}`),
+    );
+
+// Returns the host of an external link if its label doesn't start with it. The label can say
+// anything, so the user has to see where the link really goes.
+const hiddenHost = (href: string | undefined, label: any) => {
+    try {
+        const url = new URL(href || "");
+        const labelHost =
+            typeof label == "string" &&
+            label
+                .replace(/^https?:\/\//i, "")
+                .split(/[/?#]/)[0]
+                .toLowerCase();
+        return isInternal(url) || labelHost == url.host ? null : url.host;
+    } catch (_) {
+        return null;
+    }
+};
+
 const linkRenderer =
     (preview?: boolean) =>
     ({ node, children, ...props }: any) => {
+        // Such links go to other hosts too.
+        if (props.href?.startsWith("//")) props.href = "https:" + props.href;
         let className = null;
         let label: string = children;
         let child: string = children;
+        let host = hiddenHost(props.href, label);
         if (typeof child == "string") {
             // YouTube
             let matches = child.match(
@@ -180,11 +238,7 @@ const linkRenderer =
                     const url = new URL(props.href);
 
                     // Internal links
-                    if (
-                        window.backendCache.config.domains.some((domain) =>
-                            url.hostname.includes(domain),
-                        )
-                    ) {
+                    if (isInternal(url)) {
                         const nonMarkdownLink = label == url.href;
                         let link = url.href.replace(url.origin + "/", "");
                         props.href = (link.startsWith("#") ? "" : "#/") + link;
@@ -195,8 +249,6 @@ const linkRenderer =
                         label = url.hostname.toUpperCase();
                         props.rel = "nofollow noopener noreferrer";
                         props.target = "_blank";
-                    } else {
-                        label = child;
                     }
                 } catch (e) {}
             }
@@ -208,18 +260,33 @@ const linkRenderer =
         return (
             <a className={className} {...props}>
                 {label}
+                {/* The label can contain characters that change the direction of the text. */}
+                {host && <small dir="ltr"> [{host}]</small>}
             </a>
         );
     };
 
+// Shows an image as a link, so that it's not loaded.
+const imageLink =
+    (preview?: boolean) =>
+    ({ src, alt }: any) =>
+        linkRenderer(preview)({ href: src || "", children: alt || "image" });
+
 const markdownizer = (
     value: string,
     urls: { [id: string]: string },
+    images: string[],
     blogTitle?: BlogTitle,
     preview?: boolean,
     className?: string,
-) =>
-    !value ? null : (
+) => {
+    // There are more ways to write an image in markdown than the backend knows. Nobody has paid for
+    // those, so they are displayed as links.
+    const isShown = (src: string) =>
+        src.startsWith("/blob/") || images.includes(normalizeUrl(src));
+    const isPic = (c: any) =>
+        c.type && c.type.name == "img" && isShown(c.props.src || "");
+    return !value ? null : (
         <div className={`selectable ${className}`}>
             <ReactMarkdown
                 children={value}
@@ -256,12 +323,15 @@ const markdownizer = (
                     },
                     a: linkRenderer(preview),
                     p: ({ node, children, ...props }) => {
-                        const isPic = (c: any) =>
-                            c.type && c.type.name == "img";
                         if (Array.isArray(children)) {
                             const pics = children.filter(isPic).length;
                             if (pics >= 1 && isPic(children[0]))
-                                return <Gallery children={children} />;
+                                return (
+                                    <Gallery
+                                        children={children}
+                                        isPic={isPic}
+                                    />
+                                );
                             else
                                 return (
                                     <>
@@ -272,10 +342,14 @@ const markdownizer = (
                                     </>
                                 );
                         } else if (isPic(children))
-                            return <Gallery children={[children]} />;
+                            return (
+                                <Gallery children={[children]} isPic={isPic} />
+                            );
                         return <p {...props}>{children}</p>;
                     },
                     img: ({ node, ...props }: any) => {
+                        if (!isShown(props.src || ""))
+                            return imageLink(preview)(props);
                         let srcUrl;
                         let id: string = props.src;
                         let internal = false;
@@ -329,15 +403,14 @@ const markdownizer = (
             />
         </div>
     );
+};
 
-const Gallery = ({ children }: any) => {
-    let pictures = children.filter((c: any) => c.type && c.type.name == "img");
+const Gallery = ({ children, isPic }: any) => {
+    let pictures = children.filter(isPic);
     const urls = pictures.map((pic: any) =>
         pic.props.src.replace("/blob/", ""),
     );
-    const nonPictures = children.filter(
-        (c: any) => !c.type || c.type.name != "img",
-    );
+    const nonPictures = children.filter((c: any) => !isPic(c));
     return (
         <>
             <div className="gallery">
@@ -386,6 +459,26 @@ const YouTube = ({ id, preview }: { id: string; preview?: boolean }) => {
     );
 };
 
+const darkTheme = () => {
+    const settings = window.user?.settings;
+    if (!settings?.theme) return true;
+    if (settings.theme == "custom") return settings.x_embed_theme != "light";
+    return [
+        "black",
+        "dark",
+        "calm",
+        "classic",
+        "midnight",
+        "dracula",
+        "abyss",
+    ].includes(settings.theme);
+};
+
+const TWITTER_ORIGIN = "https://platform.twitter.com";
+const TWEET_LOADING_TIMEOUT_MS = 10000;
+
+// The tweet is displayed by a page of Twitter inside of a sandboxed frame. We never run their code
+// on our page: it would have access to everything the signed-in user can do.
 const Tweet = ({
     tweetId,
     preview,
@@ -393,96 +486,82 @@ const Tweet = ({
     tweetId: string;
     preview?: boolean;
 }) => {
-    const containerRef = React.useRef<HTMLDivElement>(null);
-    const [status, setStatus] = React.useState<
-        "idle" | "loading" | "loaded" | "error"
-    >(preview ? "idle" : "loading");
-
-    const loadTweet = React.useCallback(() => {
-        const container = containerRef.current;
-        if (!container) return;
-
-        const twttr = window.twttr;
-        if (!twttr) {
-            console.warn("Twitter widgets library not loaded");
-            setStatus("error");
-            return;
-        }
-
-        setStatus("loading");
-        container.innerHTML = "";
-
-        const userTheme = window.user?.settings?.theme;
-        const isDarkTheme =
-            userTheme === "custom"
-                ? window.user?.settings?.x_embed_theme !== "light"
-                : userTheme
-                  ? [
-                        "black",
-                        "dark",
-                        "calm",
-                        "classic",
-                        "midnight",
-                        "dracula",
-                        "abyss",
-                    ].includes(userTheme)
-                  : true;
-
-        twttr.widgets
-            .createTweet(tweetId, container, {
-                conversation: "none",
-                theme: isDarkTheme ? "dark" : "light",
-            })
-            .then((element) => {
-                if (element) {
-                    setStatus("loaded");
-                } else {
-                    setStatus("error");
-                }
-            })
-            .catch((err) => {
-                console.error("Failed to render tweet:", err);
-                setStatus("error");
-            });
-    }, [tweetId]);
+    const frame = React.useRef<HTMLIFrameElement>(null);
+    const [open, setOpen] = React.useState(!preview);
+    const [height, setHeight] = React.useState(200);
+    const [loaded, setLoaded] = React.useState(false);
+    const [responded, setResponded] = React.useState(false);
+    const [unavailable, setUnavailable] = React.useState(false);
 
     React.useEffect(() => {
-        if (!preview && status === "loading") {
-            loadTweet();
-        }
-    }, [preview, status, loadTweet]);
-
-    React.useEffect(() => {
-        return () => {
-            const container = containerRef.current;
-            if (container) {
-                container.innerHTML = "";
+        const onMessage = ({ origin, source, data }: MessageEvent) => {
+            if (
+                origin != TWITTER_ORIGIN ||
+                !frame.current ||
+                source != frame.current.contentWindow
+            )
+                return;
+            const { method, params } = data?.["twttr.embed"] || {};
+            setResponded(true);
+            if (method == "twttr.private.no_results") setUnavailable(true);
+            if (method == "twttr.private.resize") {
+                const height = Number(params?.[0]?.height);
+                if (height > 0) setHeight(Math.min(height, 5000));
             }
         };
+        window.addEventListener("message", onMessage);
+        return () => window.removeEventListener("message", onMessage);
     }, []);
 
-    if (status === "error") {
-        return <div className="tweet-embed tweet-error">Tweet unavailable</div>;
-    }
+    // Some browsers and extensions block everything from Twitter.
+    React.useEffect(() => {
+        if (!loaded || responded) return;
+        const timer = setTimeout(
+            () => setUnavailable(true),
+            TWEET_LOADING_TIMEOUT_MS,
+        );
+        return () => clearTimeout(timer);
+    }, [loaded, responded]);
 
-    if (status === "idle") {
+    if (!open)
         return (
             <span
                 data-meta="skipClicks"
                 className="tweet-preview"
-                onClick={loadTweet}
+                onClick={() => setOpen(true)}
             >
                 Load Tweet
             </span>
         );
-    }
+
+    if (unavailable)
+        return (
+            <span className="tweet-embed tweet-error">
+                <a
+                    rel="nofollow noopener noreferrer"
+                    target="_blank"
+                    href={`https://x.com/i/status/${tweetId}`}
+                >
+                    Tweet unavailable
+                </a>
+            </span>
+        );
 
     return (
-        <div
-            ref={containerRef}
-            className="tweet-embed"
-            style={{ minHeight: status === "loading" ? "200px" : "auto" }}
-        />
+        <span className="tweet-embed">
+            <iframe
+                ref={frame}
+                title="Tweet"
+                loading="lazy"
+                sandbox="allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox"
+                frameBorder="0"
+                style={{ height }}
+                src={`${TWITTER_ORIGIN}/embed/Tweet.html?id=${tweetId}&theme=${
+                    darkTheme() ? "dark" : "light"
+                }&conversation=none&dnt=true`}
+                onLoad={() => setLoaded(true)}
+            ></iframe>
+        </span>
     );
 };
 

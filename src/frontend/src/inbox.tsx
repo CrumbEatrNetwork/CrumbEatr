@@ -60,6 +60,7 @@ export const Inbox = () => {
                 <div className="row_container">
                     <Content
                         value={msg}
+                        linksOnly={true}
                         classNameArg="medium_text left_spaced right_spaced max_width_col"
                     />
                     {!archive && (

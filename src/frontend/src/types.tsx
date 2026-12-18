@@ -310,8 +310,15 @@ declare global {
                 max_funding_amount: number;
                 min_arbiter_karma: number;
                 min_credits_for_inviting: number;
+                max_invites_per_week: number;
+                invite_expiration_days: number;
+                probation_days: number;
+                proposal_quorum: number;
+                proposal_voting_period_days: number;
+                proposal_min_voting_hours: number;
+                proposal_max_icp: number;
                 max_credits_mint_kilos: number;
-                logo: string;
+                dao_realm: string;
                 poll_revote_deadline_hours: number;
                 blob_cost: number;
                 poll_cost: number;
@@ -341,21 +348,6 @@ declare global {
                 domains: string[];
                 reporting_penalty_post: number;
                 reporting_penalty_misbehaviour: number;
-            };
-        };
-
-        /** Twitter widget API - loaded from platform.twitter.com/widgets.js */
-        twttr?: {
-            widgets: {
-                createTweet: (
-                    tweetId: string,
-                    container: HTMLElement,
-                    options?: {
-                        conversation?: "none" | "all";
-                        theme?: "light" | "dark";
-                        align?: "left" | "center" | "right";
-                    },
-                ) => Promise<HTMLElement | undefined>;
             };
         };
     }

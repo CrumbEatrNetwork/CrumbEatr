@@ -25,6 +25,7 @@ import {
 import { Settings } from "./settings";
 import { ApiGenerator } from "./api";
 import { Welcome, WelcomeInvited } from "./wallet";
+import { loginStorage, watchSession } from "./logins";
 import { Proposals } from "./proposals";
 import { Tokens, TransactionView, TransactionsView } from "./tokens";
 import { Whitepaper } from "./whitepaper";
@@ -256,8 +257,8 @@ const reloadCache = async () => {
     // Ensure stats is never null - provide fallback with last_upgrade = 0
     const safeStats = stats || { last_upgrade: 0 };
 
-    // Ensure config is never null - provide fallback with name and logo field
-    const safeConfig = config || { name: "CrumbEatr", logo: "" };
+    // Ensure config is never null - provide fallback with name
+    const safeConfig = config || { name: "CrumbEatr" };
 
     window.backendCache = {
         users: (users || []).reduce((acc, [id, name]) => {
@@ -295,81 +296,73 @@ const reloadCache = async () => {
     }
 };
 
-AuthClient.create({ idleOptions: { disableIdle: true } }).then(
-    async (authClient) => {
-        window.authClient = authClient;
-        let identity;
-        if (await authClient.isAuthenticated()) {
-            identity = authClient.getIdentity();
-        } else if (localStorage.getItem("IDENTITY")) {
-            const serializedIdentity = localStorage.getItem("IDENTITY");
-            if (serializedIdentity) {
-                identity = Ed25519KeyIdentity.fromJSON(serializedIdentity);
-            }
+AuthClient.create({
+    storage: loginStorage(),
+    idleOptions: { disableIdle: true },
+}).then(async (authClient) => {
+    window.authClient = authClient;
+    let identity;
+    if (await authClient.isAuthenticated()) {
+        identity = authClient.getIdentity();
+    } else if (!MAINNET_MODE) {
+        // The password login only exists in development.
+        const serializedIdentity = localStorage.getItem("IDENTITY");
+        if (serializedIdentity) {
+            identity = Ed25519KeyIdentity.fromJSON(serializedIdentity);
         }
-        const api = ApiGenerator(MAINNET_MODE, CANISTER_ID, identity);
-        if (identity) window.principalId = identity.getPrincipal().toString();
-        window.api = api;
-
-        /*
-         *  RECOVERY SHORTCUT
-         */
-        if (window.location.href.includes("recovery")) {
-            document.getElementById("logo_container")?.remove();
-            renderFrame(<React.StrictMode>{<Recovery />}</React.StrictMode>);
-            window.user = await api.query<any>("user", []);
-            return;
-        }
-
-        window.lastSavedUpgrade = 0;
-        window.lastVisit = BigInt(0);
-        window.mainnet_api = ApiGenerator(true, CANISTER_ID, identity);
-        window.reloadCache = reloadCache;
-        window.setUI = setUI;
-        await reloadCache();
-
-        if (api) {
-            window.reloadUser = async () => {
-                let data = await api.query<any>("user", []);
-                if (data) {
-                    window.user = data;
-                    window.user.realms.reverse();
-                    if (600000 < microSecsSince(window.user.last_activity)) {
-                        window.lastVisit = window.user.last_activity;
-                        api.call("update_last_activity");
-                    } else if (window.lastVisit == BigInt(0))
-                        window.lastVisit = window.user.last_activity;
-                }
-            };
-            setInterval(async () => {
-                await window.reloadUser();
-                await reloadCache();
-            }, REFRESH_RATE_SECS * 1000);
-            await confirmPrincipalChange();
-            await window.reloadUser();
-        }
-        updateDoc();
-        App();
-
-        footerRoot.render(
-            <React.StrictMode>
-                <Footer />
-            </React.StrictMode>,
-        );
-    },
-);
-
-const confirmPrincipalChange = async () => {
-    if (
-        !window.principalId ||
-        !(await window.api.query<boolean>("migration_pending"))
-    )
-        return;
-    const response = await window.api.call<any>("confirm_principal_change");
-    if (response && "Err" in response) {
-        alert(`Error: ${response.Err}`);
     }
-};
+    const api = ApiGenerator(MAINNET_MODE, CANISTER_ID, identity);
+    if (identity) {
+        window.principalId = identity.getPrincipal().toString();
+        watchSession();
+    }
+    window.api = api;
+
+    /*
+     *  RECOVERY SHORTCUT
+     */
+    if (window.location.href.includes("recovery")) {
+        document.getElementById("logo_container")?.remove();
+        renderFrame(<React.StrictMode>{<Recovery />}</React.StrictMode>);
+        window.user = await api.query<any>("user", []);
+        return;
+    }
+
+    window.lastSavedUpgrade = 0;
+    window.lastVisit = BigInt(0);
+    window.mainnet_api = ApiGenerator(true, CANISTER_ID, identity);
+    window.reloadCache = reloadCache;
+    window.setUI = setUI;
+    await reloadCache();
+
+    if (api) {
+        window.reloadUser = async () => {
+            let data = await api.query<any>("user", []);
+            if (data) {
+                window.user = data;
+                window.user.realms.reverse();
+                if (600000 < microSecsSince(window.user.last_activity)) {
+                    window.lastVisit = window.user.last_activity;
+                    api.call("update_last_activity");
+                } else if (window.lastVisit == BigInt(0))
+                    window.lastVisit = window.user.last_activity;
+            }
+        };
+        setInterval(async () => {
+            await window.reloadUser();
+            await reloadCache();
+        }, REFRESH_RATE_SECS * 1000);
+        await window.reloadUser();
+    }
+    updateDoc();
+    App();
+
+    footerRoot.render(
+        <React.StrictMode>
+            <Footer />
+        </React.StrictMode>,
+    );
+});
 
 const Footer = ({}) => (
     <footer className="small_text text_centered vertically_spaced">

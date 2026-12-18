@@ -16,17 +16,18 @@ Each interaction with other users on $name consumes credits.
 All payments are directed to [$name's Treasury](https://dashboard.internetcomputer.org/account/1a20a18f4ea185b85cc9bcf11f16e77ab9f69e0ecda51bf8d7e14e6eaf627d2e) which holds the revenue.
 Below is a breakdown of costs.
 
-| Function                     |         credits 🔥 | Comments                                                                                                   |
-| :--------------------------- | -----------------: | :--------------------------------------------------------------------------------------------------------- |
-| New post or comment          |       `$post_cost` |                                                                                                            |
-| Hashtags                     | `T * followers(T)` | Each unique hashtag `T` is charged with the number of credits corresponding to the number of its followers |
-| On-chain pictures            |   `B * $blob_cost` | For `B` pictures in a post or comment                                                                      |
-| Poll                         |       `$poll_cost` | For adding a poll to a post or comment                                                                     |
-| Reacting with ❤️ , 👍, 😢    |                `3` | Gives `2` reward points, burns the rest as a fee.                                                          |
-| Reacting with 🔥, 😂, 🛸, 💯 |               `12` | Gives `10` rewards points, burns the rest as a fee.                                                        |
-| Reacting with ⭐️, ♾️        |               `23` | Gives `20` reward points, burns the rest as a fee.                                                         |
-| Reacting with 👎             |               `15` | Burns `15` credits of the downvoter. Reduces the post's heat score, affecting its visibility in feeds.     |
-| New realm creation           |      `$realm_cost` | Burns `$realm_cost` credits                                                                                |
+| Function                     |                 credits 🔥 | Comments                                                                                                   |
+| :--------------------------- | -------------------------: | :--------------------------------------------------------------------------------------------------------- |
+| New post or comment          |               `$post_cost` |                                                                                                            |
+| Hashtags                     |         `T * followers(T)` | Each unique hashtag `T` is charged with the number of credits corresponding to the number of its followers |
+| On-chain pictures            |           `B * $blob_cost` | For `B` pictures in a post or comment                                                                      |
+| External pictures            | `E * $external_image_cost` | For `E` pictures from other websites in a post or comment, except for `tenor.com`                          |
+| Poll                         |               `$poll_cost` | For adding a poll to a post or comment                                                                     |
+| Reacting with ❤️ , 👍, 😢    |                        `3` | Gives `2` reward points, burns the rest as a fee.                                                          |
+| Reacting with 🔥, 😂, 🛸, 💯 |                       `12` | Gives `10` rewards points, burns the rest as a fee.                                                        |
+| Reacting with ⭐️, ♾️        |                       `23` | Gives `20` reward points, burns the rest as a fee.                                                         |
+| Reacting with 👎             |                       `15` | Burns `15` credits of the downvoter. Reduces the post's heat score, affecting its visibility in feeds.     |
+| New realm creation           |              `$realm_cost` | Burns `$realm_cost` credits                                                                                |
 
 Notes:
 
@@ -34,6 +35,19 @@ Notes:
 2. Inactive users' credits decrease by `$inactivity_penalty` per week after `$inactivity_duration_weeks` weeks of inactivity.
 3. Users with negative reward balances don't participate in reward distributions or minting.
 4. To curb the inorganic behaviour, $name automatically charges excess fees for all posts above `$max_posts_per_day`  per rolling 24h interval and for all comments above  `$max_comments_per_hour` per hour. The fee is computed by multiplying `$excess_penalty` with the number of excessive items. If the excessive items contain images, the computed excess fee is additionally charged per image.
+
+## New Accounts
+
+Creating an account requires an [Internet Identity](https://internetcomputer.org/internet-identity) and either an invite or a payment.
+
+Users with at least `$min_credits_for_inviting` credits can create up to `$max_invites_per_week` invites per week.
+An invite contains credits for the new user.
+If nobody uses it within `$invite_expiration_days` days, the credits are returned.
+
+To make farming with many accounts unattractive, the following holds during the first `$probation_days` days of every account:
+
+- it can't send credits or tokens, tip others or create invites;
+- it doesn't receive minted tokens, and its rewards to others don't lead to new tokens.
 
 ## Rewards and Revenue Distribution
 
@@ -81,10 +95,11 @@ Whenever a post or user is reported, all arbiters receive notifications and are 
 Once `$report_confirmation_percentage%` of arbiters concur on the report's validity, it is closed.
 For confirmed reports:
 
-- The violating user loses `$reporting_penalty_post` (post report) or `$reporting_penalty_misbehaviour` (user report) rewards, along with an equivalent amount of credits.
+- The violating user loses `$reporting_penalty_post` rewards and as many credits (post report) or `$reporting_penalty_misbehaviour` rewards and all credits (user report).
+- The violating user can't transfer tokens or become an arbiter and doesn't receive minted tokens or revenue for `$user_report_validity_days` days.
 - The reporter receives half of this penalty as rewards.
 
-If arbiters dismiss the report, the reporter loses half the penalty as credits and rewards.
+If arbiters dismiss the report, the reporter loses the same number of rewards and credits: `$reporting_penalty_post` (post report) or `$reporting_penalty_misbehaviour` (user report).
 In both cases, participating arbiters share rewards from the penalty fee, capped at `$arbiter_moderation_reward`.
 
 ## Governance
@@ -92,18 +107,17 @@ In both cases, participating arbiters share rewards from the penalty fee, capped
 $name is governed via proposals.
 There are proposals for upgrading the main smart contract, minting new tokens for funding & rewards, and transferring ICP out of the treasury for off-chain activities of the DAO.
 
-A proposal succeeds if `$proposal_approval_threshold%` of users approve it or fails if `(100 - $proposal_approval_threshold)%` of users reject it.
-Only tokens of registered users active within `$voting_power_activity_weeks` weeks count as participating votes.
-To prevent low-quality proposals, a proposal rejected with a rejected/adopted ratio under `$proposal_controversy_threashold%` incurs a loss of `$proposal_rejection_penalty` rewards and credits for the proposer.
+The voting power consists of the tokens of all registered users who were active within the last `$voting_power_activity_weeks` weeks or voted on the proposal.
 
-The total voting power of all registered users required to adopt or reject a proposal decreases daily by `1%` while the proposal remains open.
-This is achieved by multiplying the total available voting power by a factor `d%`, where `d` is the number of days the proposal remains open.
-This ensures any proposal eventually passes within `100` days.
+- A proposal succeeds as soon as `$proposal_approval_threshold%` of the voting power approve it, but not within the first `$proposal_min_voting_hours` hours. Everyone needs a chance to notice it.
+- A proposal fails as soon as `(100 - $proposal_approval_threshold)%` of the voting power reject it.
+- If none of this happens, the voting ends after `$proposal_voting_period_days` days. The proposal succeeds then if `$proposal_approval_threshold%` of all votes approve it and if the approving votes represent at least `$proposal_quorum%` of the voting power. Otherwise, it expires without any consequences.
 
-For any pending proposal, the following holds until it gets adopted, rejected, or cancelled:
+To prevent low-quality proposals, a proposal rejected with an adopted/rejected ratio under `$proposal_controversy_threashold%` incurs a loss of `$proposal_rejection_penalty` rewards and credits for the proposer.
 
-- the $$token_symbol tokens of voters who voted on that proposal are locked and cannot be transferred;
-- the rewards and the token minting are deferred for everyone.
+A single proposal can transfer at most `$proposal_max_icp` ICP out of the treasury, and only one proposal of this kind can be open at the same time.
+
+The $$token_symbol tokens of everyone who voted on a pending proposal are locked and cannot be transferred until it gets adopted, rejected, or cancelled.
 
 ## Tokenomics
 
@@ -125,7 +139,7 @@ This will make the supply keep an equilibrium around the maximal supply.
 ### Distribution of minted tokens
 
 All eligible users receive newly minted `$token_symbol` tokens on a weekly basis.
-Eligible are users without pending reports or reports closed within the last `$user_report_validity_days` and a positive reward balance.
+Eligible are users with accounts older than `$probation_days` days, without negative rewards and without reports confirmed within the last `$user_report_validity_days` days.
 The amount of minted tokens is computed according to the following algorithm:
 
 1. For every user `U` who rewarded others, determine the maximal amount of donatable tokens capped by `U`'s `$token_symbol` balance divided by the minting ratio `R` (see below).

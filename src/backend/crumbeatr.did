@@ -292,7 +292,7 @@ service : () -> {
       opt vec nat8,
     ) -> (Result);
   add_post_blob : (text, vec nat8) -> (Result_1);
-  add_post_data : (text, opt text, opt vec nat8) -> ();
+  add_post_data : (text, opt text, opt vec nat8) -> (Result_1);
   set_avatar : (vec nat8) -> (Result_1);
   remove_avatar : () -> (Result_1);
   commit_post : () -> (Result);
@@ -326,6 +326,7 @@ service : () -> {
   icrc3_get_tip_certificate : () -> (opt DataCertificate) query;
   icrc3_supported_block_types : () -> (vec BlockType) query;
   
+  expect_cold_wallet : (principal) -> (Result_1);
   link_cold_wallet : (nat64) -> (Result_1);
   prod_release : () -> (bool);
   propose_release : (text, text, vec nat8) -> (Result_4);

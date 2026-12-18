@@ -3,7 +3,7 @@ use self::invoices::{Invoice, USER_ICP_SUBACCOUNT};
 // Poll import is used for pattern matching (Extension::Poll) and test construction
 #[allow(unused_imports)]
 use self::post::{archive_cold_posts, Extension, Poll, Post, PostId};
-use self::proposals::{Payload, Status};
+use self::proposals::{Payload, Release, Status};
 use self::reports::Report;
 use self::token::{account, TransferArgs};
 use self::user::{Filters, Notification, Predicate, UserFilter};
@@ -11,19 +11,21 @@ use crate::assets::export_token_supply;
 use crate::env::user::CreditsDelta;
 use crate::proposals::Proposal;
 use crate::token::{Account, Token, Transaction};
-use crate::{assets, id, mutate, read, time};
+use crate::{assets, id, mutate, performance_counter, read, time};
 use candid::Principal;
 use config::{CONFIG, ICP_CYCLES_PER_XDR};
 use ic_cdk::api::stable::stable_size;
 use ic_cdk::api::{self, canister_balance};
+use ic_cdk_timers::set_timer;
 use ic_ledger_types::{AccountIdentifier, DEFAULT_SUBACCOUNT, MAINNET_LEDGER_CANISTER_ID};
 use invoices::Invoices;
 use serde::{Deserialize, Serialize};
 use serde_bytes::ByteBuf;
 use sha2::{Digest, Sha256};
+use std::cell::Cell;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
-use user::{User, UserId};
+use user::{Draft, User, UserId};
 
 pub mod canisters;
 pub mod config;
@@ -40,6 +42,42 @@ pub mod user;
 pub type Credits = u64;
 pub type Blob = ByteBuf;
 pub type Time = u64;
+
+/// The maximal number of characters in log messages, accounting entries and notifications.
+const MAX_LOG_LENGTH: usize = 1000;
+
+/// The maximal number of characters of a reason for a report or a clean-up in our messages.
+const MAX_QUOTED_REASON_LENGTH: usize = 500;
+
+/// Following is free, so it must not be usable for sending messages to many people.
+const MAX_FOLLOW_NOTIFICATIONS_PER_HOUR: usize = 10;
+const MAX_QUOTED_BIO_LENGTH: usize = 100;
+
+/// Posts that are still being uploaded are kept in the heap until they are complete.
+const MAX_DRAFT_AGE: Time = HOUR;
+const MAX_DRAFT_EXTENSION_SIZE: usize = 4 * 1024;
+const MAX_SIZE_OF_ALL_DRAFTS: usize = 256 * 1024 * 1024;
+
+const MAX_REALM_CONTROLLERS: usize = 25;
+
+/// Names with a special meaning and names that would make a user look like a part of the team.
+const RESERVED_USER_NAMES: &[&str] = &[
+    "admin",
+    "administrator",
+    "all",
+    "arbiter",
+    "arbiters",
+    "crumbeatr",
+    "dao",
+    "mod",
+    "moderator",
+    "official",
+    "security",
+    "staff",
+    "support",
+    "system",
+    "team",
+];
 
 pub const MINUTE: u64 = 60000000000_u64;
 pub const HOUR: u64 = 60 * MINUTE;
@@ -119,17 +157,23 @@ impl Realm {
     ///
     /// # Errors
     /// Returns an error string if any field exceeds its maximum allowed length:
-    /// - logo: CONFIG.max_realm_logo_len (16KB)
+    /// - logo: CONFIG.max_realm_logo_len (16KB), stored with the base64 encoding
     /// - label_color: 10 characters
     /// - description: 2000 characters
     /// - theme: 400 characters
     /// - whitelist: 100 users
+    /// - controllers: 25 users
+    ///
+    /// The colors of the label and of the theme have to be valid.
     fn validate(&self) -> Result<(), String> {
-        if self.logo.len() > CONFIG.max_realm_logo_len {
+        // Base64 needs 4 characters for 3 bytes.
+        if self.logo.len() > CONFIG.max_realm_logo_len.div_ceil(3) * 4 {
             return Err("logo too big".into());
         }
 
-        if self.label_color.len() > 10 {
+        if self.label_color.len() > 10
+            || !self.label_color.is_empty() && !valid_color(&self.label_color)
+        {
             return Err("label color invalid".into());
         }
 
@@ -137,7 +181,7 @@ impl Realm {
             return Err("description too long".into());
         }
 
-        if self.theme.len() > 400 {
+        if self.theme.len() > 400 || !self.theme.is_empty() && !valid_theme(&self.theme) {
             return Err("theme invalid".into());
         }
 
@@ -145,8 +189,37 @@ impl Realm {
             return Err("whitelist too long".into());
         }
 
+        if self.controllers.len() > MAX_REALM_CONTROLLERS {
+            return Err("too many controllers".into());
+        }
+
         Ok(())
     }
+}
+
+/// Colors are inserted into the stylesheet of the page, so only hex codes and color names are
+/// allowed.
+fn valid_color(color: &str) -> bool {
+    match color.strip_prefix('#') {
+        Some(code) => {
+            (3..=8).contains(&code.len()) && code.bytes().all(|byte| byte.is_ascii_hexdigit())
+        }
+        None => {
+            (1..=30).contains(&color.len()) && color.bytes().all(|byte| byte.is_ascii_alphabetic())
+        }
+    }
+}
+
+/// Themes are JSON objects with colors and numeric factors.
+fn valid_theme(theme: &str) -> bool {
+    serde_json::from_str::<BTreeMap<String, serde_json::Value>>(theme)
+        .map(|theme| {
+            theme.values().all(|value| match value {
+                serde_json::Value::String(color) => valid_color(color),
+                value => value.is_number(),
+            })
+        })
+        .unwrap_or_default()
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -154,6 +227,31 @@ pub struct Summary {
     pub title: String,
     description: String,
     items: Vec<String>,
+}
+
+/// A part of the weekly payout.
+struct PayoutShare {
+    user_id: UserId,
+    /// Paid out rewards in credits
+    rewards: Credits,
+    rewards_e8s: u64,
+    revenue_e8s: u64,
+}
+
+struct Payout {
+    shares: Vec<PayoutShare>,
+    /// Distributed revenue in credits
+    revenue: i64,
+}
+
+impl Payout {
+    /// Returns the amount of ICP needed for the payout.
+    fn total(&self) -> u64 {
+        self.shares
+            .iter()
+            .map(|share| share.rewards_e8s + share.revenue_e8s)
+            .sum()
+    }
 }
 
 /// Pending dev nomination — devs vote on a user's profile to grant dev status.
@@ -164,6 +262,20 @@ pub struct DevNomination {
     pub approved_by: Vec<UserId>,
     pub rejected_by: Vec<UserId>,
     pub timestamp: Time,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct InviteDetails {
+    pub timestamp: Time,
+    // The credits were taken from the inviter already. If not, the invite was created by an older
+    // version and the inviter pays once it's used.
+    pub prepaid: bool,
+}
+
+impl InviteDetails {
+    fn expiration(&self) -> Time {
+        self.timestamp + CONFIG.invite_expiration_days * DAY
+    }
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -182,6 +294,9 @@ pub struct State {
     pub last_hourly_chores: u64,
     pub logger: Logger,
     pub invites: BTreeMap<String, (UserId, Credits)>,
+    // Invites of older versions are added here by the first daily chores.
+    #[serde(default)]
+    pub invite_details: BTreeMap<String, InviteDetails>,
     pub realms: BTreeMap<RealmId, Realm>,
 
     #[serde(skip)]
@@ -203,9 +318,9 @@ pub struct State {
     #[serde(skip)]
     pub rate_limiter: HashMap<Principal, (u64, u64)>,
 
+    // Wallets that the users want to link to their accounts
     #[serde(skip)]
-    // new principal -> old principal
-    pub principal_change_requests: BTreeMap<Principal, Principal>,
+    pub expected_cold_wallets: BTreeMap<UserId, Principal>,
 
     total_revenue_shared: u64,
     total_rewards_shared: u64,
@@ -229,6 +344,8 @@ pub struct State {
     pub emergency_binary: Vec<u8>,
     #[serde(skip)]
     pub emergency_votes: BTreeMap<Principal, Token>,
+    #[serde(skip)]
+    pub emergency_release_timestamp: Time,
 
     pending_polls: BTreeSet<PostId>,
 
@@ -256,6 +373,10 @@ pub struct State {
 
     #[serde(skip)]
     pub last_archive: u64,
+
+    // Users who withdrew their ICP while an approved release was waiting for its installation.
+    #[serde(skip)]
+    pub withdrawals_before_release: BTreeSet<UserId>,
 }
 
 #[derive(Default, Deserialize, Serialize)]
@@ -287,7 +408,7 @@ impl Logger {
     pub fn log<T: ToString>(&mut self, message: T, level: String) {
         let event = Event {
             timestamp: time(),
-            message: message.to_string(),
+            message: shorten(&message.to_string(), MAX_LOG_LENGTH),
             level,
         };
         self.events
@@ -300,6 +421,27 @@ impl Logger {
             })
             .or_insert(vec![event]);
     }
+}
+
+/// Cuts off everything that doesn't fit into the given number of characters.
+pub fn shorten(text: &str, max_chars: usize) -> String {
+    match text.char_indices().nth(max_chars) {
+        Some((end, _)) => format!("{}…", &text[..end]),
+        None => text.into(),
+    }
+}
+
+/// Returns a text written by a user as code, so that it's always displayed as it is. Otherwise, it
+/// could contain links or images that look like a part of our own message.
+pub fn quote(text: &str, max_chars: usize) -> String {
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    format!("`{}`", shorten(&text.replace('`', "'"), max_chars))
+}
+
+/// Queries fail if they need more than 5 billion instructions. Long scans have to stop before that
+/// and return what they found so far.
+pub fn within_query_budget<T>(_: &T) -> bool {
+    performance_counter(0) < 4_000_000_000
 }
 
 #[derive(PartialEq)]
@@ -319,14 +461,43 @@ impl State {
         }) as Credits
     }
 
-    pub fn link_cold_wallet(&mut self, caller: Principal, user_id: UserId) -> Result<(), String> {
-        if self.principals.contains_key(&caller) {
+    /// Announces the wallet that the caller wants to link to their account. After that, the wallet
+    /// has to confirm this with `link_cold_wallet`.
+    pub fn expect_cold_wallet(
+        &mut self,
+        caller: Principal,
+        wallet: Principal,
+    ) -> Result<(), String> {
+        let user = self.principal_to_user(caller).ok_or("no user found")?;
+        self.check_new_cold_wallet(user, wallet)?;
+        let user_id = user.id;
+        self.expected_cold_wallets.insert(user_id, wallet);
+        Ok(())
+    }
+
+    fn check_new_cold_wallet(&self, user: &User, wallet: Principal) -> Result<(), String> {
+        if wallet == Principal::anonymous() {
+            return Err("invalid principal".into());
+        }
+        if self.principals.contains_key(&wallet) {
             return Err("this wallet is linked already".into());
         }
-        let user = self.users.get_mut(&user_id).ok_or("no user found")?;
         if user.cold_wallet.is_some() {
             return Err("this user has already a cold wallet".into());
         }
+        Ok(())
+    }
+
+    /// Links the calling wallet to the user. Both sides have to agree: otherwise, everyone could
+    /// link their wallet to the account of someone else.
+    pub fn link_cold_wallet(&mut self, caller: Principal, user_id: UserId) -> Result<(), String> {
+        let user = self.users.get(&user_id).ok_or("no user found")?;
+        self.check_new_cold_wallet(user, caller)?;
+        if self.expected_cold_wallets.get(&user_id) != Some(&caller) {
+            return Err("the owner of the account has to approve this wallet first".into());
+        }
+        self.expected_cold_wallets.remove(&user_id);
+        let user = self.users.get_mut(&user_id).ok_or("no user found")?;
         user.cold_wallet = Some(caller);
         user.cold_balance = self
             .balances
@@ -341,13 +512,13 @@ impl State {
         if self.voted_on_pending_proposal(caller) {
             return Err("a vote on a pending proposal detected".into());
         }
-        // Block cold wallet unlinking for controversial users
+        // Block cold wallet unlinking for frozen users
         if self
             .principal_to_user_or_cold_wallet(caller)
-            .map(|user| user.controversial())
+            .map(|user| user.frozen())
             .unwrap_or(false)
         {
-            return Err("cannot unlink cold wallet while under review".into());
+            return Err("cannot unlink cold wallet of a frozen account".into());
         }
         // Both the user and the linked wallet can undo the linking.
         let user_id = self
@@ -389,44 +560,129 @@ impl State {
             state.module_hash.clone_from(&current_hash);
             state.logger.debug(format!(
                 "Upgrade succeeded: new version is `{}`.",
-                &current_hash[0..8]
+                current_hash.get(..8).unwrap_or("unknown")
             ));
         });
     }
 
+    /// Returns `true` if there is an approved release that still has to be installed.
     pub fn execute_pending_upgrade(&mut self, force: bool) -> bool {
-        let pending_upgrade =
-            self.proposals
-                .iter()
-                .rev()
-                .find_map(|proposal| match &proposal.payload {
-                    Payload::Release(payload)
-                        if proposal.status == Status::Executed && !payload.binary.is_empty() =>
-                    {
-                        Some(payload)
-                    }
-                    _ => None,
-                });
-        if let Some(release) = pending_upgrade {
-            upgrade_main_canister(&mut self.logger, &release.binary, force);
-            true
-        } else {
-            false
+        let Some(release) = pending_release(&self.proposals) else {
+            return false;
+        };
+        if upgrade_main_canister(&mut self.logger, &release.binary, force) {
+            return true;
         }
+        for proposal in &mut self.proposals {
+            if let Payload::Release(release) = &mut proposal.payload {
+                if proposal.status == Status::Executed {
+                    release.binary.clear();
+                }
+            }
+        }
+        self.logger
+            .critical("The approved release can't be installed and was dropped.");
+        false
     }
 
+    /// Returns `true` if there is an approved emergency release that still has to be installed.
     pub fn execute_pending_emergency_upgrade(&mut self, force: bool) -> bool {
+        if !self.emergency_release_approved() {
+            return false;
+        }
+        if upgrade_main_canister(&mut self.logger, &self.emergency_binary, force) {
+            return true;
+        }
+        self.emergency_binary.clear();
+        self.emergency_votes.clear();
+        self.logger
+            .critical("The emergency release can't be installed and was dropped.");
+        false
+    }
+
+    fn emergency_release_approved(&self) -> bool {
         if self.emergency_binary.is_empty() {
             return false;
         }
-        let active_vp = self.active_voting_power(time());
+        let (votes, voting_power) = self.votes_for_emergency_release();
+        votes > 0 && votes * 100 >= voting_power * CONFIG.proposal_approval_threshold as u64
+    }
+
+    /// Returns all votes and the total voting power.
+    fn votes_for_emergency_release(&self) -> (Token, Token) {
         let votes = self.emergency_votes.values().sum::<Token>();
-        if votes * 100 >= active_vp * CONFIG.proposal_approval_threshold as u64 {
-            let binary = self.emergency_binary.clone();
-            upgrade_main_canister(&mut self.logger, &binary, force);
-            return true;
+        let voting_power = self.total_voting_power(time(), votes, |id| {
+            self.emergency_votes.contains_key(&self.users[id].principal)
+        });
+        (votes, voting_power)
+    }
+
+    pub fn set_emergency_release(&mut self, binary: Vec<u8>, now: Time) {
+        self.emergency_binary = binary;
+        self.emergency_votes.clear();
+        self.emergency_release_timestamp = now;
+    }
+
+    /// Votes lock the tokens of the voters, so a release can't wait for an approval forever.
+    fn check_emergency_release(&mut self, now: Time) {
+        if self.emergency_binary.is_empty() {
+            return;
         }
-        false
+        if now < self.emergency_release_timestamp + CONFIG.proposal_voting_period_days * DAY {
+            self.logger.info("An emergency release is pending! 🚨");
+            return;
+        }
+        self.emergency_binary.clear();
+        self.emergency_votes.clear();
+        self.logger
+            .info("The emergency release didn't get enough votes and has expired.");
+    }
+
+    fn execute_proposals(&mut self, now: Time) {
+        for proposal_id in self
+            .proposals
+            .iter()
+            .filter_map(|p| (p.status == Status::Open).then_some(p.id))
+            .collect::<Vec<_>>()
+        {
+            // Errors are logged by the called function
+            let _ = proposals::execute_proposal(self, proposal_id, now);
+        }
+    }
+
+    /// Tells if an approved release waits for its installation.
+    pub fn release_pending(&self) -> bool {
+        pending_release(&self.proposals).is_some() || self.emergency_release_approved()
+    }
+
+    /// Has to be checked before starting anything new that depends on other canisters. A release
+    /// can only be installed if there are no open calls, so new ones could postpone it forever.
+    pub fn accepts_new_calls(&self) -> Result<(), String> {
+        canisters::check_for_pending_upgrade()?;
+        if self.release_pending() {
+            return Err(
+                "a new version is being installed, please try again in a few minutes".into(),
+            );
+        }
+        Ok(())
+    }
+
+    /// Tries to install the approved release every few seconds until there is nothing to install.
+    pub fn install_release_soon() {
+        thread_local! {
+            static SCHEDULED: Cell<bool> = const { Cell::new(false) };
+        }
+        if !read(|state| state.release_pending()) || SCHEDULED.replace(true) {
+            return;
+        }
+        set_timer(std::time::Duration::from_secs(5), || {
+            SCHEDULED.set(false);
+            mutate(|state| {
+                state.execute_pending_emergency_upgrade(false)
+                    || state.execute_pending_upgrade(false)
+            });
+            State::install_release_soon();
+        });
     }
 
     pub fn clean_up_realm(
@@ -435,6 +691,9 @@ impl State {
         post_id: PostId,
         reason: String,
     ) -> Result<(), String> {
+        if reason.len() > CONFIG.max_report_length {
+            return Err("reason too long".into());
+        }
         let controller = self.principal_to_user(principal).ok_or("no user found")?.id;
         let post = Post::get(self, &post_id).ok_or("no post found")?;
         if post.parent.is_some() {
@@ -453,16 +712,26 @@ impl State {
         if !realm.controllers.contains(&controller) {
             return Err("only realm controller can clean up".into());
         }
+        let penalty = if realm_id == CONFIG.dao_realm {
+            if self.proposals.iter().any(|p| p.post_id == post_id) {
+                return Err("proposals cannot be moved out of this realm".into());
+            }
+            0
+        } else {
+            realm.cleanup_penalty
+        };
         let user = self.users.get_mut(&post_user).ok_or("no user found")?;
         let user_principal = user.principal;
         let realm_member = user.realms.contains(&realm_id);
         let msg = format!(
             "post [{0}](#/post/{0}) was moved out of realm /{1}: {2}",
-            post_id, realm_id, reason
+            post_id,
+            realm_id,
+            quote(&reason, MAX_QUOTED_REASON_LENGTH)
         );
-        user.change_rewards(-(realm.cleanup_penalty as i64), &msg);
+        user.change_rewards(-(penalty as i64), &msg);
         let user_id = user.id;
-        let penalty = realm.cleanup_penalty.min(user.credits());
+        let penalty = penalty.min(user.credits());
         // if user has no credits left, ignore the error
         let _ = self.charge(user_id, penalty, msg);
         post::change_realm(self, post_id, None);
@@ -493,6 +762,22 @@ impl State {
         self.active_voters(time).map(|(_, balance)| balance).sum()
     }
 
+    /// Returns the voting power a decision is compared to. Everyone who voted counts with the
+    /// balance they voted with, all others only if they're active. Otherwise, a minority could
+    /// decide with tokens which are not a part of the total.
+    pub fn total_voting_power(
+        &self,
+        time: u64,
+        votes: Token,
+        voted: impl Fn(&UserId) -> bool,
+    ) -> Token {
+        votes
+            + self
+                .active_voters(time)
+                .filter_map(|(id, balance)| (!voted(&id)).then_some(balance))
+                .sum::<Token>()
+    }
+
     pub fn spend_to_user_rewards<T: ToString>(&mut self, user_id: UserId, amount: Credits, log: T) {
         let user = self.users.get_mut(&user_id).expect("no user found");
         user.change_rewards(amount as i64, log);
@@ -513,27 +798,25 @@ impl State {
     /// Stores a user's avatar JPEG in a storage bucket and records the reference on the user.
     ///
     /// CHARGE-LAST ordering (deliberate): nothing is charged before the fallible bucket write,
-    /// so a trap or error can never strand a debit. `open_call` (hit inside `write_to_bucket`)
-    /// traps during upgrade windows; charging first would commit the debit at the first await
-    /// and the trap would then skip any refund. We pre-empt that with `check_for_pending_upgrade`
-    /// and only charge in the final synchronous mutate that also sets the avatar.
+    /// so a trap or error can never strand a debit. The lock makes sure that a user can't start
+    /// many writes with credits that are only enough for one.
     pub async fn set_avatar(caller: Principal, blob: Vec<u8>) -> Result<(), String> {
         if blob.is_empty() || blob.len() > CONFIG.max_avatar_size_bytes {
             return Err("avatar too big".into());
         }
 
-        // Refuse cleanly during an upgrade window (synchronous, before any await).
-        canisters::check_for_pending_upgrade()?;
-
         // Advisory affordability pre-check: gives an early clean error. Raceable, but with
         // charge-last a balance drained mid-write just yields "no avatar" + an orphaned blob.
         read(|state| {
+            state.accepts_new_calls()?;
             let user = state.principal_to_user(caller).ok_or("user not found")?;
             if user.credits() < CONFIG.avatar_cost {
                 return Err("insufficient credits".to_string());
             }
             Ok(())
         })?;
+
+        let _lock = canisters::lock(&format!("avatar_update_{}", caller))?;
 
         // Write first. May create a bucket (extra awaits + cycles) or return Err; since nothing
         // is charged yet, a failure strands nothing.
@@ -543,6 +826,7 @@ impl State {
         mutate(|state| {
             let user_id = state.principal_to_user(caller).ok_or("user not found")?.id;
             state.charge(user_id, CONFIG.avatar_cost, "avatar update")?;
+            state.settle_upload(caller, blob.len());
             if let Some(user) = state.principal_to_user_mut(caller) {
                 user.avatar = Some((bucket_id.to_string(), offset, blob.len()));
             }
@@ -550,11 +834,107 @@ impl State {
         })
     }
 
+    /// Has to be called by every method that receives content. Fails if the user keeps sending content
+    /// without paying for it.
+    pub fn count_upload(&mut self, caller: Principal, bytes: usize) -> Result<(), String> {
+        let user = self.principal_to_user_mut(caller).ok_or("no user found")?;
+        if !user.can_upload(bytes) {
+            return Err("daily upload limit reached, please try again tomorrow".into());
+        }
+        user.change_unpaid_uploads(bytes, 0);
+        Ok(())
+    }
+
+    /// Has to be called after the user was charged for the content registered with `count_upload`.
+    pub fn settle_upload(&mut self, caller: Principal, bytes: usize) {
+        if let Some(user) = self.principal_to_user_mut(caller) {
+            user.change_unpaid_uploads(0, bytes);
+        }
+    }
+
+    /// Starts a new post which is too big for a single message.
+    pub fn create_draft(
+        &mut self,
+        caller: Principal,
+        body: String,
+        realm: Option<RealmId>,
+        extension: Option<Blob>,
+        timestamp: Time,
+    ) -> Result<(), String> {
+        let user = self.principal_to_user_mut(caller).ok_or("no user found")?;
+        user.draft = None;
+        if body.chars().count() > CONFIG.max_post_length
+            || realm.as_ref().map(|id| id.len()).unwrap_or_default() > CONFIG.max_realm_name
+            || extension.as_ref().map(|e| e.len()).unwrap_or_default() > MAX_DRAFT_EXTENSION_SIZE
+        {
+            return Err("invalid post content".into());
+        }
+        user.draft = Some(Draft {
+            body,
+            realm,
+            extension,
+            timestamp,
+            ..Default::default()
+        });
+        Ok(())
+    }
+
+    /// Adds an image to the started post. The draft gets deleted if anything goes wrong.
+    pub fn add_draft_blob(
+        &mut self,
+        caller: Principal,
+        id: String,
+        blob: Blob,
+    ) -> Result<(), String> {
+        let size_of_all_drafts = self
+            .users
+            .values()
+            .filter_map(|user| user.draft.as_ref())
+            .map(|draft| draft.size())
+            .sum::<usize>();
+        let user = self.principal_to_user_mut(caller).ok_or("no user found")?;
+        let mut draft = user.draft.take().ok_or("no post data found")?;
+        if !post::valid_blob(&id, &blob) {
+            return Err("invalid image".into());
+        }
+        if !draft
+            .blobs
+            .iter()
+            .any(|(existing_id, _)| existing_id == &id)
+        {
+            if draft.blobs.len() >= Draft::MAX_BLOBS {
+                return Err(format!(
+                    "a post can't have more than {} images",
+                    Draft::MAX_BLOBS
+                ));
+            }
+            if user.credits() < (draft.blobs.len() + 1) as Credits * CONFIG.blob_cost {
+                return Err("not enough credits".into());
+            }
+            if size_of_all_drafts + blob.len() > MAX_SIZE_OF_ALL_DRAFTS {
+                return Err("too many uploads right now, please try again later".into());
+            }
+            draft.blobs.push((id, blob));
+        }
+        user.draft = Some(draft);
+        Ok(())
+    }
+
+    pub fn take_draft(&mut self, caller: Principal) -> Option<Draft> {
+        self.principal_to_user_mut(caller)?.draft.take()
+    }
+
+    fn delete_old_drafts(&mut self, now: Time) {
+        for user in self.users.values_mut() {
+            if matches!(&user.draft, Some(draft) if draft.timestamp + MAX_DRAFT_AGE < now) {
+                user.draft = None;
+            }
+        }
+    }
+
     /// Clears a user's avatar reference. The bucket bytes are append-only and left in place.
     pub fn remove_avatar(&mut self, caller: Principal) -> Result<(), String> {
-        let user = self
-            .principal_to_user_mut(caller)
-            .ok_or("user not found")?;
+        let user = self.principal_to_user_mut(caller).ok_or("user not found")?;
         user.avatar = None;
         Ok(())
     }
@@ -851,10 +1231,17 @@ impl State {
             nomination.rejected_by.push(voter_id);
         }
 
-        let total_devs = self.users.values().filter(|u| u.dev).count();
-        let approved = nomination.approved_by.len() * 100 >= total_devs * 66;
+        // Votes of users who are not devs anymore don't count
+        let users = &self.users;
+        let count_devs = |ids: &[UserId]| {
+            ids.iter()
+                .filter(|id| users.get(id).map(|user| user.dev).unwrap_or_default())
+                .count()
+        };
+        let total_devs = users.values().filter(|u| u.dev).count();
+        let approved = count_devs(&nomination.approved_by) * 100 >= total_devs * 66;
         // Rejection: if enough rejections make approval impossible
-        let max_possible_approvals = total_devs.saturating_sub(nomination.rejected_by.len());
+        let max_possible_approvals = total_devs.saturating_sub(count_devs(&nomination.rejected_by));
         let rejected = max_possible_approvals * 100 < total_devs * 66;
 
         if approved {
@@ -897,6 +1284,42 @@ impl State {
         Ok(())
     }
 
+    pub fn check_new_realm_controller(
+        &self,
+        realm_id: &RealmId,
+        user_id: UserId,
+    ) -> Result<(), String> {
+        if !self.users.contains_key(&user_id) {
+            return Err("user not found".into());
+        }
+        if realm_id == CONFIG.dao_realm {
+            return Err("this realm is controlled by arbiters".into());
+        }
+        let realm = self.realms.get(realm_id).ok_or("realm not found")?;
+        if realm.controllers.contains(&user_id) {
+            return Err("the user already controls this realm".into());
+        }
+        if realm.controllers.len() >= MAX_REALM_CONTROLLERS {
+            return Err("too many controllers".into());
+        }
+        Ok(())
+    }
+
+    pub fn add_realm_controller(
+        &mut self,
+        realm_id: &RealmId,
+        user_id: UserId,
+    ) -> Result<(), String> {
+        self.check_new_realm_controller(realm_id, user_id)?;
+        if let Some(realm) = self.realms.get_mut(realm_id) {
+            realm.controllers.insert(user_id);
+        }
+        if let Some(user) = self.users.get_mut(&user_id) {
+            user.controlled_realms.insert(realm_id.clone());
+        }
+        Ok(())
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn edit_realm(
         &mut self,
@@ -906,6 +1329,11 @@ impl State {
     ) -> Result<(), String> {
         // Validate realm fields first
         realm.validate()?;
+
+        // Proposals are created in this realm, so nobody can be allowed to change its rules.
+        if name == CONFIG.dao_realm {
+            return Err("the settings of this realm can't be changed".into());
+        }
 
         let Realm {
             logo,
@@ -922,12 +1350,16 @@ impl State {
         let user = self.principal_to_user(principal).ok_or("no user found")?;
         let user_id = user.id;
         let user_name = user.name.clone();
+        let controllers_exist = controllers.iter().all(|id| self.users.contains_key(id));
         let realm = self.realms.get_mut(&name).ok_or("no realm found")?;
         if !realm.controllers.contains(&user_id) {
             return Err("not authorized".into());
         }
         if controllers.is_empty() {
             return Err("no controllers specified".into());
+        }
+        if !controllers_exist {
+            return Err("controller not found".into());
         }
         if !logo.is_empty() {
             realm.logo = logo;
@@ -1079,6 +1511,14 @@ impl State {
         post_id: PostId,
         amount: u64,
     ) -> Result<(), String> {
+        // Empty token transfers succeed without any fee, so they can't be used as a tip.
+        if amount < CONFIG.minimal_tip {
+            return Err(format!(
+                "a tip needs at least {} {}",
+                display_tokens(CONFIG.minimal_tip, CONFIG.token_decimals as u32),
+                CONFIG.token_symbol
+            ));
+        }
         let tipper = self.principal_to_user(principal).ok_or("no user found")?;
         let tipper_id = tipper.id;
         let tipper_name = tipper.name.clone();
@@ -1132,6 +1572,12 @@ impl State {
         }
         let id = self.new_user_id();
         let mut user = User::new(principal, id, timestamp, name);
+        // Everyone can receive tokens before they join.
+        user.balance = self
+            .balances
+            .get(&account(principal))
+            .copied()
+            .unwrap_or_default();
         user.notify(format!("**Welcome!** 😎 Use #{} as your personal blog, micro-blog or a photo blog. Use #hashtags to connect with others. Make sure you understand [how {0} works](/#/whitepaper). And finally, [say hello](#/new) and start earning rewards!", CONFIG.name));
         if let Some(credits) = credits {
             user.change_credits(credits, CreditsDelta::Plus, "topped up by an invite")
@@ -1163,85 +1609,240 @@ impl State {
             if let Some(user) = state.principal_to_user(principal) {
                 return Err(format!("principal already assigned to user @{}", user.name));
             }
-            if let Some((inviter_id, credits)) = invite.and_then(|code| state.invites.remove(&code))
-            {
-                let inviter = state.users.get_mut(&inviter_id).ok_or("no user found")?;
-                let new_user_id = if inviter.credits() > credits {
-                    let new_user_id = state.new_user(principal, time(), name.clone(), None)?;
-                    state
-                        .credit_transfer(
-                            inviter_id,
-                            new_user_id,
-                            credits,
-                            0,
-                            Destination::Credits,
-                            "claimed by invited user",
-                            None,
-                        )
-                        .unwrap_or_else(|err| panic!("couldn't use the invite: {}", err));
-                    new_user_id
-                } else {
-                    return Err("inviter has not enough credits".into());
-                };
-                let user = state.users.get_mut(&new_user_id).expect("no user found");
-                user.invited_by = Some(inviter_id);
-                if let Some(inviter) = state.users.get_mut(&inviter_id) {
-                    inviter.notify(format!(
-                        "Your invite was used by @{}! Thanks for helping #{} grow!",
-                        name, CONFIG.name
-                    ));
-                }
-                return Ok(true);
+            match invite {
+                Some(code) if state.invites.contains_key(&code) => state
+                    .use_invite(principal, name.clone(), &code, time())
+                    .map(|_| true),
+                _ => Ok(false),
             }
-            Ok(false)
         })?;
 
         if invited {
             return Ok(());
         }
 
-        if let Ok(Invoice { paid: true, .. }) = State::mint_credits(principal, 0).await {
-            mutate(|state| state.new_user(principal, time(), name, None))?;
-            // After the user has beed created, transfer credits.
-            return State::mint_credits(principal, 0).await.map(|_| ());
+        if !State::mint_credits(principal, 0).await?.paid {
+            return Err("payment missing or the invite is invalid".to_string());
         }
 
-        Err("payment missing or the invite is invalid".to_string())
+        mutate(|state| {
+            // Someone else could have taken the name while we were waiting for the ledger. The
+            // payment is not lost in this case, so the user can try again with another name.
+            state.validate_username(&name)?;
+            state.new_user(principal, time(), name, None)?;
+            state.redeem_payment(principal)
+        })
     }
 
-    pub fn invites(&self, principal: Principal) -> Vec<(String, Credits)> {
+    /// Returns all open invites of the user with their credits and the expiration time.
+    pub fn invites(&self, principal: Principal) -> Vec<(String, Credits, Option<Time>)> {
         self.principal_to_user(principal)
             .map(|user| {
                 self.invites
                     .iter()
                     .filter(|(_, (user_id, _))| user_id == &user.id)
-                    .map(|(code, (_, credits))| (code.clone(), *credits))
+                    .map(|(code, (_, credits))| {
+                        let details = self.invite_details.get(code);
+                        (
+                            code.clone(),
+                            *credits,
+                            details.map(|details| details.expiration()),
+                        )
+                    })
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default()
     }
 
-    pub fn create_invite(&mut self, principal: Principal, credits: Credits) -> Result<(), String> {
-        let min_credits = CONFIG.min_credits_for_inviting;
-        let user = self
-            .principal_to_user_mut(principal)
-            .ok_or("no user found")?;
-        if credits < min_credits {
+    pub fn valid_invite(&self, code: &str, now: Time) -> bool {
+        self.invites.contains_key(code)
+            && self
+                .invite_details
+                .get(code)
+                .map(|details| now < details.expiration())
+                .unwrap_or(true)
+    }
+
+    /// Creates the account of an invited user. The invite stays valid if this fails.
+    fn use_invite(
+        &mut self,
+        principal: Principal,
+        name: String,
+        code: &str,
+        now: Time,
+    ) -> Result<(), String> {
+        if !self.valid_invite(code, now) {
+            return Err("this invite has expired".into());
+        }
+        let (inviter_id, credits) = self.invites.get(code).copied().ok_or("invalid invite")?;
+        let inviter = self.users.get(&inviter_id).ok_or("no user found")?;
+        let prepaid = self
+            .invite_details
+            .get(code)
+            .map(|details| details.prepaid)
+            .unwrap_or_default();
+
+        let user_id = if prepaid {
+            self.new_user(principal, now, name.clone(), Some(credits))?
+        } else {
+            if inviter.credits() <= credits {
+                return Err("inviter has not enough credits".into());
+            }
+            let user_id = self.new_user(principal, now, name.clone(), None)?;
+            self.credit_transfer(
+                inviter_id,
+                user_id,
+                credits,
+                0,
+                Destination::Credits,
+                "claimed by invited user",
+                None,
+            )
+            .unwrap_or_else(|err| panic!("couldn't use the invite: {}", err));
+            user_id
+        };
+
+        self.invites.remove(code);
+        self.invite_details.remove(code);
+        if let Some(user) = self.users.get_mut(&user_id) {
+            user.invited_by = Some(inviter_id);
+        }
+        if let Some(inviter) = self.users.get_mut(&inviter_id) {
+            inviter.notify(format!(
+                "Your invite was used by @{}! Thanks for helping #{} grow!",
+                name, CONFIG.name
+            ));
+        }
+        Ok(())
+    }
+
+    /// Checks if the user can create an invite and returns their id.
+    fn check_new_invite(
+        &self,
+        principal: Principal,
+        credits: Credits,
+        now: Time,
+    ) -> Result<UserId, String> {
+        let user = self.principal_to_user(principal).ok_or("no user found")?;
+        user.check_probation(now, "invite others")?;
+        if credits < CONFIG.min_credits_for_inviting {
             return Err(format!(
                 "smallest invite must contain {} credits",
-                min_credits
+                CONFIG.min_credits_for_inviting
             ));
         }
         if user.credits() < credits {
             return Err("not enough credits".into());
         }
-        let mut hasher = Sha256::new();
-        hasher.update(principal.as_slice());
-        hasher.update(time().to_be_bytes());
-        let code = format!("{:x}", hasher.finalize())[..10].to_string();
-        let user_id = user.id;
-        self.invites.insert(code, (user_id, credits));
+        // Used invites are deleted, so we count the people who joined.
+        let open_invites = self
+            .invites
+            .iter()
+            .filter(|(code, (user_id, _))| {
+                *user_id == user.id
+                    && self
+                        .invite_details
+                        .get(*code)
+                        .map(|details| details.prepaid && details.timestamp + WEEK > now)
+                        .unwrap_or_default()
+            })
+            .count();
+        let invited_users = self
+            .users
+            .values()
+            .filter(|other| other.invited_by == Some(user.id) && other.timestamp + WEEK > now)
+            .count();
+        if open_invites + invited_users >= CONFIG.max_invites_per_week {
+            return Err(format!(
+                "you can only invite {} people per week",
+                CONFIG.max_invites_per_week
+            ));
+        }
+        Ok(user.id)
+    }
+
+    pub async fn create_invite(principal: Principal, credits: Credits) -> Result<(), String> {
+        read(|state| {
+            state.accepts_new_calls()?;
+            state.check_new_invite(principal, credits, time())
+        })?;
+        // Nobody should be able to guess the codes of other people.
+        let random_bytes = canisters::random_bytes().await?;
+        mutate(|state| state.add_invite(principal, credits, &random_bytes, time()))
+    }
+
+    /// Creates an invite and takes its credits from the user's balance.
+    fn add_invite(
+        &mut self,
+        principal: Principal,
+        credits: Credits,
+        random_bytes: &[u8],
+        now: Time,
+    ) -> Result<(), String> {
+        let user_id = self.check_new_invite(principal, credits, now)?;
+        let code = hex::encode(random_bytes.get(..8).ok_or("not enough random bytes")?);
+        self.users
+            .get_mut(&user_id)
+            .ok_or("no user found")?
+            .change_credits(credits, CreditsDelta::Minus, "set aside for an invite")?;
+        self.invites.insert(code.clone(), (user_id, credits));
+        self.invite_details.insert(
+            code,
+            InviteDetails {
+                timestamp: now,
+                prepaid: true,
+            },
+        );
         Ok(())
+    }
+
+    /// Removes all invites that nobody used in time and returns their credits.
+    fn remove_expired_invites(&mut self, now: Time) {
+        let mut expired_invites: BTreeMap<UserId, (usize, Credits)> = Default::default();
+        for (code, (user_id, credits)) in std::mem::take(&mut self.invites) {
+            // We don't know when the invites of older versions were created.
+            let details = self
+                .invite_details
+                .entry(code.clone())
+                .or_insert(InviteDetails {
+                    timestamp: now,
+                    prepaid: false,
+                });
+            if now < details.expiration() {
+                self.invites.insert(code, (user_id, credits));
+                continue;
+            }
+            let (count, refund) = expired_invites.entry(user_id).or_default();
+            *count += 1;
+            if details.prepaid {
+                *refund += credits;
+            }
+            self.invite_details.remove(&code);
+        }
+
+        for (user_id, (count, refund)) in expired_invites {
+            let Some(user) = self.users.get_mut(&user_id) else {
+                continue;
+            };
+            let mut message = format!(
+                "{} of your invites expired because nobody used them within {} days.",
+                count, CONFIG.invite_expiration_days
+            );
+            if refund > 0 {
+                match user.change_credits(
+                    refund,
+                    CreditsDelta::Plus,
+                    "returned from unused invites",
+                ) {
+                    Ok(()) => message.push_str(&format!(" You got back `{}` credits.", refund)),
+                    Err(err) => self.logger.error(format!(
+                        "couldn't return `{}` credits to @{}: {}",
+                        refund, user.name, err
+                    )),
+                }
+            }
+            user.notify(message);
+        }
     }
 
     fn critical<T: ToString>(&mut self, message: T) {
@@ -1321,9 +1922,16 @@ impl State {
             + children.len() as u64 * CONFIG.child_canister_min_cycle_balance;
         if balance < target_balance {
             let xdrs = target_balance / ICP_CYCLES_PER_XDR;
-            // subtract weekly burned credits to reduce the revenue
-            mutate(|state| state.spend(xdrs * 1000, "canister top up"));
-            match invoices::topup_with_icp(&api::id(), xdrs).await {
+            let result = match invoices::pay_for_cycles(&api::id(), xdrs).await {
+                Ok(block_index) => {
+                    // Subtract weekly burned credits to reduce the revenue. The ICP has left the
+                    // treasury at this point, even if the next call fails.
+                    mutate(|state| state.spend(xdrs * 1000, "canister top up"));
+                    invoices::convert_to_cycles(api::id(), block_index).await
+                }
+                Err(err) => Err(err),
+            };
+            match result {
                 Err(err) => mutate(|state| {
                     state.critical(format!(
                     "FAILED TO TOP UP THE MAIN CANISTER — {}'S FUNCTIONALITY IS ENDANGERED: {:?}",
@@ -1431,7 +2039,7 @@ impl State {
         let num_active_users = self
             .users
             .values()
-            .filter(|user| user.active_within_weeks(time(), 1))
+            .filter(|user| user.active_within_weeks(time(), 1) && !user.on_probation(time()))
             .count();
         let user_shares = ((num_active_users as f32
             * (CONFIG.active_user_share_for_minting_promille as f32 / 1000.0))
@@ -1585,20 +2193,106 @@ impl State {
         }
     }
 
-    pub fn collect_new_rewards(&mut self) -> HashMap<UserId, u64> {
-        self.users
-            .values_mut()
-            .filter_map(|u| {
-                (u.rewards() > 0).then_some((u.id, u.take_positive_rewards() as Credits))
+    /// Computes the weekly payout without changing anything.
+    fn plan_payout(&self, now: Time) -> Payout {
+        let e8s_for_one_xdr = self.e8s_for_one_xdr;
+        let revenue = self.collect_revenue(now, e8s_for_one_xdr);
+        let shares = self
+            .users
+            .values()
+            .map(|user| {
+                let rewards = user.rewards().max(0) as Credits;
+                PayoutShare {
+                    user_id: user.id,
+                    rewards,
+                    rewards_e8s: (rewards as f64 / CONFIG.credits_per_xdr as f64
+                        * e8s_for_one_xdr as f64) as u64,
+                    revenue_e8s: revenue.get(&user.id).copied().unwrap_or_default(),
+                }
             })
-            .collect()
+            .filter(|share| share.rewards_e8s + share.revenue_e8s > 0)
+            .collect();
+        Payout {
+            shares,
+            revenue: if revenue.values().any(|e8s| *e8s > 0) {
+                self.burned_cycles
+            } else {
+                0
+            },
+        }
     }
 
-    async fn distribute_icp(
-        e8s_for_one_xdr: u64,
-        rewards: HashMap<UserId, u64>,
-        revenue: HashMap<UserId, u64>,
-    ) {
+    /// Returns the weekly payout, if there is one and the treasury can afford it.
+    fn affordable_payout(&mut self, now: Time, treasury_balance: u64) -> Option<Payout> {
+        let payout = self.plan_payout(now);
+        if payout.total() == 0 {
+            self.logger.info("No payouts to distribute...");
+            return None;
+        }
+        // We stop distributions if the treasury balance falls below the minimum balance.
+        let minimal_treasury_balance = CONFIG.min_treasury_balance_xdrs * self.e8s_for_one_xdr;
+        if treasury_balance < payout.total() + invoices::fee().e8s()
+            || treasury_balance < minimal_treasury_balance
+        {
+            self.logger.info(
+                "Treasury balance is too low; skipping the payouts. All rewards and revenues are kept for the next payout.",
+            );
+            return None;
+        }
+        Some(payout)
+    }
+
+    /// Credits everyone with their share. Must only be called if the ICP are on the account of users.
+    fn complete_payout(&mut self, payout: Payout) {
+        let mut total_rewards = 0;
+        let mut total_revenue = 0;
+        let mut items = Vec::default();
+        for share in payout.shares {
+            let Some(user) = self.users.get_mut(&share.user_id) else {
+                continue;
+            };
+            let e8s = share.rewards_e8s + share.revenue_e8s;
+            user.take_paid_rewards(share.rewards);
+            user.treasury_e8s = user.treasury_e8s.saturating_add(e8s);
+            total_rewards += share.rewards_e8s;
+            total_revenue += share.revenue_e8s;
+            items.push((e8s, user.name.clone()));
+            user.notify(format!(
+                "You received `{}` ICP as rewards and `{}` ICP as revenue! 💸",
+                display_tokens(share.rewards_e8s, 8),
+                display_tokens(share.revenue_e8s, 8)
+            ));
+        }
+        if payout.revenue > 0 {
+            self.spend(payout.revenue as Credits, "revenue distribution");
+            self.burned_cycles_total += payout.revenue as Credits;
+        }
+        self.total_rewards_shared += total_rewards;
+        self.total_revenue_shared += total_revenue;
+        let supply_of_active_users = self.active_voting_power(time());
+        let e8s_revenue_per_1k =
+            total_revenue / (supply_of_active_users / 1000 / token::base()).max(1);
+        self.last_revenues.push_back(e8s_revenue_per_1k);
+        while self.last_revenues.len() > 12 {
+            self.last_revenues.pop_front();
+        }
+
+        items.sort_by_cached_key(|(e8s, _)| Reverse(*e8s));
+        self.distribution_reports.push(Summary {
+            title: "Rewards report".into(),
+            description: format!(
+                "Weekly pay out to users: `{}` ICP as rewards and `{}` ICP as revenue.",
+                display_tokens(total_rewards, 8),
+                display_tokens(total_revenue, 8)
+            ),
+            items: items
+                .into_iter()
+                .map(|(e8s, name)| format!("`{}` to @{}", display_tokens(e8s, 8), name))
+                .collect(),
+        });
+    }
+
+    async fn distribute_icp(now: Time) {
         let treasury_balance = match invoices::account_balance(invoices::main_account()).await {
             Ok(balance) => balance.e8s(),
             Err(err) => {
@@ -1611,106 +2305,30 @@ impl State {
                 return;
             }
         };
-        let debt = mutate(|state| {
-            let rewards = rewards
-                .iter()
-                .map(|(id, donations)| {
-                    (
-                        id,
-                        (*donations as f64 / CONFIG.credits_per_xdr as f64 * e8s_for_one_xdr as f64)
-                            as u64,
-                    )
-                })
-                .collect::<HashMap<_, _>>();
-            let total_payout =
-                rewards.values().copied().sum::<u64>() + revenue.values().copied().sum::<u64>();
-            if total_payout == 0 {
-                state.logger.info("No payouts to distribute...");
-                return 0;
-            }
-            // We stop distributions if the treasury balance falls below the minimum balance.
-            let minimal_treasury_balance = CONFIG.min_treasury_balance_xdrs * e8s_for_one_xdr;
-            if treasury_balance < total_payout || treasury_balance < minimal_treasury_balance {
-                state
-                    .logger
-                    .info("Treasury balance is too low; skipping the payouts...");
-                return 0;
-            }
-            let mut total_rewards = 0;
-            let mut total_revenue = 0;
-            let mut summary = Summary {
-                title: "Rewards report".into(),
-                description: Default::default(),
-                items: Vec::default(),
-            };
-            let mut items = Vec::default();
-            for user in state.users.values_mut() {
-                let user_revenue = revenue.get(&user.id).copied().unwrap_or_default();
-                let user_reward = rewards.get(&user.id).copied().unwrap_or_default();
-                let e8s = match user_reward.checked_add(user_revenue) {
-                    Some(0) | None => continue,
-                    Some(value) => value,
-                };
-                user.treasury_e8s = match user.treasury_e8s.checked_add(e8s) {
-                    Some(0) | None => continue,
-                    Some(value) => value,
-                };
-                total_rewards += user_reward;
-                total_revenue += user_revenue;
-                items.push((e8s, user.name.clone()));
-                user.notify(format!(
-                    "You received `{}` ICP as rewards and `{}` ICP as revenue! 💸",
-                    display_tokens(user_reward, 8),
-                    display_tokens(user_revenue, 8)
-                ));
-            }
-            if state.burned_cycles > 0 {
-                state.spend(state.burned_cycles as Credits, "revenue distribution");
-                state.burned_cycles_total += state.burned_cycles as Credits;
-            }
-            state.total_rewards_shared += total_rewards;
-            state.total_revenue_shared += total_revenue;
-            let supply_of_active_users = state.active_voting_power(time());
-            let e8s_revenue_per_1k =
-                total_revenue / (supply_of_active_users / 1000 / token::base()).max(1);
-            state.last_revenues.push_back(e8s_revenue_per_1k);
-            while state.last_revenues.len() > 12 {
-                state.last_revenues.pop_front();
-            }
+        let Some(payout) = mutate(|state| state.affordable_payout(now, treasury_balance)) else {
+            return;
+        };
 
-            items.sort_by_cached_key(|(e8s, _)| Reverse(*e8s));
-            for (e8s, name) in &items {
-                summary
-                    .items
-                    .push(format!("`{}` to @{}", display_tokens(*e8s, 8), name));
-            }
-
-            summary.description = format!(
-                "Weekly pay out to users: `{}` ICP as rewards and `{}` ICP as revenue.",
-                display_tokens(total_rewards, 8),
-                display_tokens(total_revenue, 8)
-            );
-            state.distribution_reports.push(summary);
-            total_rewards + total_revenue
-        });
-
-        if let Err(err) = canisters::icrc_transfer(
+        // Move the ICP first. If this fails, nobody gets a balance that can't be withdrawn and
+        // all rewards stay where they are.
+        let result = canisters::icrc_transfer(
             MAINNET_LEDGER_CANISTER_ID,
             None,
             Account {
                 owner: id(),
                 subaccount: Some(USER_ICP_SUBACCOUNT.to_vec()),
             },
-            debt as u128,
+            payout.total() as u128,
         )
-        .await
-        {
-            mutate(|state| {
-                state.logger.error(format!(
-                    "user ICPs couldn't be transferred from the treasury: {err}"
-                ))
-            });
-        }
+        .await;
+        mutate(|state| match result {
+            Ok(_) => state.complete_payout(payout),
+            Err(err) => state.logger.error(format!(
+                "user ICPs couldn't be transferred from the treasury, skipping the payouts: {err}"
+            )),
+        });
+        // The ICP are gone already, so a problem in the next routines must not undo the payouts.
+        canisters::commit().await;
     }
 
     fn conclude_polls(&mut self, now: u64) {
@@ -1744,22 +2362,7 @@ impl State {
 
     async fn daily_chores(now: Time) {
         mutate(|state| {
-            for proposal_id in state
-                .proposals
-                .iter()
-                .filter_map(|p| (p.status == Status::Open).then_some(p.id))
-                .collect::<Vec<_>>()
-            {
-                if let Err(err) = proposals::execute_proposal(state, proposal_id, now) {
-                    state
-                        .logger
-                        .error(format!("couldn't execute last proposal: {:?}", err));
-                }
-            }
-
-            if !state.emergency_binary.is_empty() {
-                state.logger.info("An emergency release is pending! 🚨");
-            }
+            state.check_emergency_release(now);
 
             state.recompute_arbiters(now);
 
@@ -1770,6 +2373,8 @@ impl State {
             }
 
             state.compute_tag_subscribers(now);
+
+            state.remove_expired_invites(now);
 
             // Clean up old transaction deduplication and rate limit records
             token::prune_old_dedup_records(state, now);
@@ -1802,11 +2407,20 @@ impl State {
 
             // Update max holder cache for RBC calculations
             state.update_max_holder();
+
+            state.delete_old_drafts(now);
         });
 
         State::fetch_xdr_rate().await;
 
         State::top_up().await;
+
+        // Usually, there is nothing left to do: this happens right after the deletion of a post.
+        storage::Storage::erase_images().await;
+
+        // This comes last, so that a failing proposal can't affect any other routine.
+        mutate(|state| state.execute_proposals(now));
+        State::install_release_soon();
     }
 
     pub async fn chores(now: u64) {
@@ -1815,8 +2429,14 @@ impl State {
         if mutate(|state| {
             state.execute_pending_emergency_upgrade(false) || state.execute_pending_upgrade(false)
         }) {
+            State::install_release_soon();
             return;
         }
+
+        // The previous run is still waiting for an answer from another canister.
+        let Ok(_lock) = canisters::lock("chores") else {
+            return;
+        };
 
         let (last_hourly_chores, last_daily_chores, last_weekly_chores) = read(|state| {
             (
@@ -1826,20 +2446,29 @@ impl State {
             )
         });
 
+        // The timestamps are updated first: if something panics halfway, we must not repeat the parts
+        // that are done already, like the minting or the payouts, on every following run. It also must
+        // not keep the other routines from running.
         if last_weekly_chores + WEEK < now {
-            State::weekly_chores(now).await;
             mutate(|state| state.last_weekly_chores += WEEK);
+            canisters::commit().await;
+            State::weekly_chores(now).await;
         }
 
         if last_daily_chores + DAY < now {
-            State::daily_chores(now).await;
             mutate(|state| state.last_daily_chores += DAY);
+            canisters::commit().await;
+            State::daily_chores(now).await;
         }
 
         if last_hourly_chores + HOUR < now {
-            State::hourly_chores(now).await;
             mutate(|state| state.last_hourly_chores += HOUR);
+            canisters::commit().await;
+            State::hourly_chores(now).await;
         }
+
+        // The daily chores could have approved a release.
+        State::install_release_soon();
     }
 
     pub async fn weekly_chores(now: Time) {
@@ -1848,17 +2477,12 @@ impl State {
             state.distribute_realm_revenue(now);
         });
 
-        let (rewards, revenues, e8s_for_one_xdr) = mutate(|state| {
+        mutate(|state| {
             state.minting_mode = true;
             state.mint();
             state.minting_mode = false;
-            (
-                state.collect_new_rewards(),
-                state.collect_revenue(time(), state.e8s_for_one_xdr),
-                state.e8s_for_one_xdr,
-            )
         });
-        State::distribute_icp(e8s_for_one_xdr, rewards, revenues).await;
+        State::distribute_icp(now).await;
         mutate(|state| {
             for summary in &state.distribution_reports {
                 state.logger.info(format!(
@@ -1978,18 +2602,39 @@ impl State {
                 }
             }
 
-            // Also reduce rewards for ALL inactive users
+            // Also reduce rewards for ALL inactive users. A negative balance is the result of a penalty
+            // and has to stay.
             let user = self.users.get_mut(&id).expect("no user found");
-            user.change_rewards(
-                -(CONFIG.inactivity_penalty as i64).min(user.rewards()),
-                "inactivity_penalty".to_string(),
-            );
+            let costs = (CONFIG.inactivity_penalty as i64).min(user.rewards());
+            if costs > 0 {
+                user.change_rewards(-costs, "inactivity_penalty".to_string());
+            }
         }
 
         self.logger.info(format!(
             "Charged {} inactive users a total of {} credits.",
             inactive_users, credits_total
         ));
+    }
+
+    /// The DAO realm is always controlled by the current arbiters and the founders. Nominations of
+    /// users who are not arbiters anymore are removed too.
+    pub fn update_dao_realm_controllers(&mut self) {
+        let users = &self.users;
+        self.dev_nominations
+            .retain(|id, _| users.get(id).map(|user| user.arbiter).unwrap_or_default());
+        let Some(realm) = self.realms.get_mut(CONFIG.dao_realm) else {
+            return;
+        };
+        realm.controllers.clear();
+        for user in self.users.values_mut() {
+            if user.arbiter || user.id == 0 || user.id == 2 {
+                realm.controllers.insert(user.id);
+                user.controlled_realms.insert(CONFIG.dao_realm.into());
+            } else {
+                user.controlled_realms.remove(CONFIG.dao_realm);
+            }
+        }
     }
 
     fn recompute_arbiters(&mut self, now: u64) {
@@ -2007,8 +2652,6 @@ impl State {
             .into_iter()
             .take(arbiter_seats)
             .collect::<BTreeMap<_, _>>();
-        let mut left = Vec::new();
-        let mut joined = Vec::new();
         let mut left_logs = Vec::new();
         let mut joined_logs = Vec::new();
 
@@ -2021,10 +2664,13 @@ impl State {
             }
 
             if !u.governance
-                || u.controversial()
+                || u.frozen()
                 || now.saturating_sub(u.timestamp)
                     < WEEK * CONFIG.min_arbiter_account_age_weeks as u64
             {
+                if u.arbiter {
+                    left_logs.push(format!("@{} (not eligible)", u.name));
+                }
                 u.arbiter = false;
                 u.dev = false;
                 continue;
@@ -2041,7 +2687,6 @@ impl State {
                     if u.id != 0 {
                         u.dev = false;
                     }
-                    left.push(u.id);
                     left_logs.push(format!("@{} (outcompeted)", u.name));
                 }
                 // A user is qualified and is already an arbiter and seats available
@@ -2054,7 +2699,6 @@ impl State {
                     if u.id != 0 {
                         u.dev = false;
                     }
-                    left.push(u.id);
                     left_logs.push(format!("@{} (balance)", u.name));
                 }
                 // A user is an arbiter but became inactive
@@ -2063,13 +2707,11 @@ impl State {
                     if u.id != 0 {
                         u.dev = false;
                     }
-                    left.push(u.id);
                     left_logs.push(format!("@{} (inactivity)", u.name));
                 }
                 // A user is not an arbiter, but qualified and there are seats left
                 (false, true, true, seats) if seats > 0 => {
                     u.arbiter = true;
-                    joined.push(u.id);
                     joined_logs.push(format!("@{}", u.name));
                     arbiter_seats = arbiter_seats.saturating_sub(1);
                     u.notify(format!(
@@ -2081,22 +2723,12 @@ impl State {
             };
         }
 
-        if joined.is_empty() && left.is_empty() {
+        // Even if nobody joined or left, users could have lost the arbiter status since the last
+        // election, for example because of a rejected proposal.
+        self.update_dao_realm_controllers();
+
+        if joined_logs.is_empty() && left_logs.is_empty() {
             return;
-        }
-
-        // Clean up stale dev nominations for users who lost arbiter status
-        for user_id in &left {
-            self.dev_nominations.remove(user_id);
-        }
-
-        if let Some(realm) = self.realms.get_mut(CONFIG.dao_realm) {
-            for user_id in joined {
-                realm.controllers.insert(user_id);
-            }
-            for user_id in left {
-                realm.controllers.remove(&user_id);
-            }
         }
 
         self.logger.info(format!(
@@ -2115,41 +2747,65 @@ impl State {
         ));
     }
 
+    /// Sends all available ICP to the user's wallet. This has to work for every user at any time,
+    /// also for those with reports or negative rewards.
     pub async fn withdraw_rewards(principal: Principal) -> Result<(), String> {
+        let _lock = canisters::lock(&format!("withdrawal_{}", principal))?;
         let fee = invoices::fee().e8s();
-        let (user_id, principal, rewards) = mutate(|state| {
-            let user = state
-                .principal_to_user_mut(principal)
-                .ok_or("no user found".to_string())?;
-
-            let id = user.id;
-            let principal = user.principal;
-            let rewards = user
-                .treasury_e8s
-                .checked_sub(fee)
-                .ok_or("funds smaller than the fee".to_string())?;
-
-            user.treasury_e8s = 0;
-
-            Ok::<(u64, candid::Principal, u64), String>((id, principal, rewards))
-        })?;
+        let (user_id, principal, funds) =
+            mutate(|state| state.reserve_icp_for_withdrawal(principal, fee))?;
 
         if let Err(err) = icrc_transfer(
             MAINNET_LEDGER_CANISTER_ID,
             Some(USER_ICP_SUBACCOUNT.to_vec()),
             account(principal),
-            rewards as u128,
+            (funds - fee) as u128,
         )
         .await
         {
             mutate(|state| {
                 if let Some(user) = state.users.get_mut(&user_id) {
-                    user.treasury_e8s += rewards
+                    user.treasury_e8s += funds
                 }
             });
             return Err(err);
         }
         Ok(())
+    }
+
+    /// Takes the whole ICP balance from the user, so that it can't be withdrawn twice.
+    fn reserve_icp_for_withdrawal(
+        &mut self,
+        principal: Principal,
+        fee: u64,
+    ) -> Result<(UserId, Principal, u64), String> {
+        let release_pending = self.release_pending();
+        if !release_pending {
+            self.withdrawals_before_release.clear();
+        }
+        let user = self
+            .principal_to_user_mut(principal)
+            .ok_or("no user found")?;
+        if user.treasury_e8s <= fee {
+            return Err("funds smaller than the fee".into());
+        }
+        let user_id = user.id;
+        // A withdrawal empties the balance, so it can only be repeated if the transfer fails. Don't
+        // let these repetitions postpone the installation of a release.
+        if release_pending && self.withdrawals_before_release.contains(&user_id) {
+            return Err(
+                "a new version is being installed, please try again in a few minutes".into(),
+            );
+        }
+        if release_pending {
+            self.withdrawals_before_release.insert(user_id);
+        }
+        let user = self.users.get_mut(&user_id).ok_or("no user found")?;
+        Ok((
+            user_id,
+            user.principal,
+            std::mem::take(&mut user.treasury_e8s),
+        ))
     }
 
     // Valid credit amounts: 0 (means 1000), 250, 500, 1000-10000
@@ -2162,34 +2818,46 @@ impl State {
             return Err("Invalid credit amount. Valid options: 250, 500, or 1000-10000".into());
         }
 
-        let e8s_for_one_xdr = read(|state| state.e8s_for_one_xdr);
+        // Two purchases at the same time would use the same payment twice.
+        let _lock = canisters::lock(&format!("purchase_{}", principal))?;
+
+        let e8s_for_one_xdr = read(|state| {
+            // New users have to pay the full price for their account.
+            if (1..1000).contains(&credits) && state.principal_to_user(principal).is_none() {
+                return Err("at least 1000 credits are needed to join".to_string());
+            }
+            Ok(state.e8s_for_one_xdr)
+        })?;
         let invoice = Invoices::outstanding(&principal, credits, e8s_for_one_xdr).await?;
 
-        mutate(|state| {
-            if invoice.paid {
-                if let Some(user) = state.principal_to_user_mut(principal) {
-                    // Calculate credits from invoice base cost
-                    // base_e8s = e8s_for_one_xdr * credits / 1000
-                    // So: credits = base_e8s * 1000 / e8s_for_one_xdr
-                    let base_e8s = if invoice.base_e8s == 0 {
-                        invoice.e8s
-                    } else {
-                        invoice.base_e8s
-                    };
-                    let invoice_credits = base_e8s * 1000 / e8s_for_one_xdr;
-                    let awarded_credits = ((invoice.paid_e8s as f64 / base_e8s as f64)
-                        * invoice_credits as f64)
-                        as Credits;
-                    user.change_credits(
-                        awarded_credits,
-                        CreditsDelta::Plus,
-                        "top up with ICP".to_string(),
-                    )?;
-                    state.accounting.close(&principal);
-                }
-            }
-            Ok(invoice)
-        })
+        mutate(|state| state.redeem_payment(principal))?;
+        Ok(invoice)
+    }
+
+    /// Converts a received payment to credits if the payer is a user already.
+    fn redeem_payment(&mut self, principal: Principal) -> Result<(), String> {
+        let Some(invoice) = self.accounting.unredeemed(&principal) else {
+            return Ok(());
+        };
+        let credits = if invoice.credits > 0 {
+            invoice.credits
+        } else {
+            // The payment was received by an older version:
+            // base_e8s = e8s_for_one_xdr * credits / 1000
+            // So: credits = base_e8s * 1000 / e8s_for_one_xdr
+            let base_e8s = if invoice.base_e8s == 0 {
+                invoice.e8s
+            } else {
+                invoice.base_e8s
+            };
+            let invoice_credits = base_e8s * 1000 / self.e8s_for_one_xdr.max(1);
+            ((invoice.paid_e8s as f64 / base_e8s.max(1) as f64) * invoice_credits as f64) as Credits
+        };
+        if let Some(user) = self.principal_to_user_mut(principal) {
+            user.change_credits(credits, CreditsDelta::Plus, "top up with ICP".to_string())?;
+            self.accounting.close(&principal);
+        }
+        Ok(())
     }
 
     pub fn validate_username(&self, name: &str) -> Result<(), String> {
@@ -2222,7 +2890,7 @@ impl State {
         if name.chars().all(|c| char::is_ascii_digit(&c)) {
             return Err("should have at least one character".into());
         }
-        if ["all", "arbiters", "dao"].contains(&name.as_str()) {
+        if RESERVED_USER_NAMES.contains(&name.as_str()) {
             return Err("reserved handle".into());
         }
         Ok(())
@@ -2264,6 +2932,7 @@ impl State {
                 .iter()
                 .rev()
                 .skip_while(move |post_id| offset > 0 && *post_id > &offset)
+                .take_while(within_query_budget)
                 .filter_map(move |i| Post::get(self, i))
                 .filter(move |post| {
                     !post.is_deleted()
@@ -2292,7 +2961,7 @@ impl State {
                 ),
                 _ => {
                     let last_id = if offset > 0 {
-                        offset
+                        offset.min(self.next_post_id)
                     } else {
                         self.next_post_id
                     };
@@ -2300,7 +2969,8 @@ impl State {
                 }
             };
         Box::new(
-            iter.filter_map(move |i| Post::get(self, &i))
+            iter.take_while(within_query_budget)
+                .filter_map(move |i| Post::get(self, &i))
                 .take_while(move |post| post.creation_timestamp() >= genesis)
                 .filter(move |post| !post.is_deleted() && (with_comments || post.parent.is_none())),
         )
@@ -2363,67 +3033,11 @@ impl State {
         }
     }
 
-    pub fn change_principal(&mut self, new_principal: Principal) -> Result<bool, String> {
-        let old_principal = match self.principal_change_requests.remove(&new_principal) {
-            Some(value) => value,
-            None => return Ok(false),
-        };
-        if self.voted_on_pending_proposal(old_principal) {
-            return Err("pending proposal with the current principal as voter exists".into());
-        }
-        // Block principal change for controversial users
-        if self
-            .principal_to_user(old_principal)
-            .map(|user| user.controversial())
-            .unwrap_or(false)
-        {
-            // Re-insert the request so they can try again after review period
-            self.principal_change_requests
-                .insert(new_principal, old_principal);
-            return Err("account frozen: cannot change principal while under review".into());
-        }
-        if new_principal == Principal::anonymous() {
-            return Err("wrong principal".into());
-        }
-        if self.principals.contains_key(&new_principal) {
-            return Err("principal already assigned to a user".to_string());
-        }
-        let old_account = account(old_principal);
-        let balance = self.balances.get(&old_account).copied().unwrap_or_default();
-        let fee = token::icrc1_fee();
-        if 0 < balance && balance <= fee as Token {
-            return Err("token balance is lower than the fee".to_string());
-        }
-        let user_id = self
-            .principals
-            .remove(&old_principal)
-            .ok_or("no principal found")?;
-        self.principals.insert(new_principal, user_id);
-        let user = self.users.get_mut(&user_id).expect("no user found");
-        assert_eq!(user.principal, old_principal);
-        user.principal = new_principal;
-        user.account = AccountIdentifier::new(&new_principal, &DEFAULT_SUBACCOUNT).to_string();
-        token::transfer(
-            self,
-            time(),
-            old_account.owner,
-            TransferArgs {
-                from_subaccount: old_account.subaccount.clone(),
-                to: account(new_principal),
-                amount: balance.saturating_sub(fee as Token) as u128,
-                fee: Some(fee),
-                memo: Default::default(),
-                created_at_time: None,
-            },
-        )
-        .expect("transfer failed");
-        Ok(true)
-    }
-
     /// Resolves the user authenticated by the principal.
     ///
-    /// Linked cold wallets are deliberately not resolved: anyone can link a wallet to any user
-    /// without their approval, so a cold wallet must never be able to act on behalf of the user.
+    /// Linked cold wallets are deliberately not resolved: they only hold tokens and must never be
+    /// able to act on behalf of the user. In older versions, anyone could link a wallet to any user
+    /// without their approval.
     pub fn principal_to_user(&self, principal: Principal) -> Option<&User> {
         self.principal_to_user_or_cold_wallet(principal)
             .filter(|user| user.principal == principal)
@@ -2462,13 +3076,11 @@ impl State {
     }
 
     pub fn recovery_state(&self) -> (String, Vec<Principal>) {
-        let emergency_votes = self.emergency_votes.values().sum::<Token>() as f32
-            / self.active_voting_power(time()).max(1) as f32
-            * 100.0;
+        let (votes, voting_power) = self.votes_for_emergency_release();
         let emergency_release = format!(
             "Binary set: {}, votes: {}% (required: {}%)",
             !self.emergency_binary.is_empty(),
-            emergency_votes as u32,
+            votes * 100 / voting_power.max(1),
             CONFIG.proposal_approval_threshold
         );
         (
@@ -2588,21 +3200,20 @@ impl State {
         }
         let arbiters = self.users.values().filter(|u| u.arbiter).count();
         let (user_id, report, penalty, subject) = match domain.as_str() {
-            "post" => Post::mutate(
-                self,
-                &id,
-                |post| -> Result<(UserId, Report, Credits, String), String> {
-                    post.vote_on_report(arbiters, reporter_id, vote)?;
-                    let post_user = post.user;
-                    let post_report = post.report.clone().ok_or("no report")?;
-                    Ok((
-                        post_user,
-                        post_report,
-                        CONFIG.reporting_penalty_post,
-                        format!("post [{0}](#/post/{0})", id),
-                    ))
-                },
-            )?,
+            "post" => {
+                let (user_id, report, files) = Post::mutate(self, &id, |post| {
+                    let files = post.vote_on_report(arbiters, reporter_id, vote)?;
+                    let report = post.report.clone().ok_or("no report")?;
+                    Ok((post.user, report, files))
+                })?;
+                self.storage.schedule_erasure(files);
+                (
+                    user_id,
+                    report,
+                    CONFIG.reporting_penalty_post,
+                    format!("post [{0}](#/post/{0})", id),
+                )
+            }
             "misbehaviour" => {
                 if reporter_id == id {
                     return Err("votes on own reports are not accepted".into());
@@ -2623,12 +3234,17 @@ impl State {
             _ => return Err("unknown report type".into()),
         };
         if report.closed {
-            if domain == "post" && report.rejected() {
-                self.users
+            if domain == "post" {
+                let post_reports = &mut self
+                    .users
                     .get_mut(&user_id)
                     .expect("no user found")
-                    .post_reports
-                    .remove(&id);
+                    .post_reports;
+                if report.rejected() {
+                    post_reports.remove(&id);
+                } else {
+                    post_reports.insert(id, report.timestamp);
+                }
             }
             reports::finalize_report(self, &report, &domain, penalty, user_id, subject)
         } else {
@@ -2648,8 +3264,12 @@ impl State {
             .principal_to_user(principal)
             .ok_or_else(|| "no user found".to_string())?;
         let (user_id, user_realms) = (user.id, user.realms.clone());
-        Post::mutate(self, &post_id, |post| {
-            post.vote_on_poll(user_id, user_realms.clone(), time, vote, anonymously)
+        let post = Post::get(self, &post_id).ok_or("no post found")?;
+        if !matches!(post.extension, Some(Extension::Poll(_))) {
+            return Err("no poll found".into());
+        }
+        Post::mutate_in_place(self, &post_id, |post| {
+            post.vote_on_poll(user_id, user_realms, time, vote, anonymously)
         })
     }
 
@@ -2692,10 +3312,17 @@ impl State {
 
         match domain.as_str() {
             "post" => {
+                let post = Post::get(self, &id).ok_or("post not found")?;
+                if post.is_deleted() {
+                    return Err("post deleted".into());
+                }
+                let post_author_id = post.user;
                 // Check if post author is protected (users 0 and 2)
-                let post_author_id = Post::get(self, &id).ok_or("post not found")?.user;
                 if post_author_id == 0 || post_author_id == 2 {
                     return Err("posts by this user cannot be reported".into());
+                }
+                if post_author_id == user_id {
+                    return Err("you cannot report your own posts".into());
                 }
                 let post_user = Post::mutate(self, &id, |post| {
                     if post.report.as_ref().map(|r| !r.closed).unwrap_or_default() {
@@ -2710,10 +3337,9 @@ impl State {
                     Predicate::ReportOpen(id),
                 );
                 let post_author = self.users.get_mut(&post_user).expect("no user found");
-                post_author.post_reports.insert(id, time());
                 post_author.notify(format!(
                     "Your [post](#/post/{}) was reported. Consider deleting it to avoid rewards and credit penalties. The reason for the report: {}",
-                    id, &report.reason
+                    id, quote(&report.reason, MAX_QUOTED_REASON_LENGTH)
                 ));
             }
             "misbehaviour" => {
@@ -2721,14 +3347,20 @@ impl State {
                 if id == 0 || id == 2 {
                     return Err("this user cannot be reported".into());
                 }
+                if id == user_id {
+                    return Err("you cannot report yourself".into());
+                }
                 let misbehaving_user = self.users.get_mut(&id).ok_or("no user found")?;
-                if misbehaving_user
-                    .report
-                    .as_ref()
-                    .map(|r| !r.closed)
-                    .unwrap_or_default()
-                {
-                    return Err("this user is already reported".into());
+                match &misbehaving_user.report {
+                    Some(report) if !report.closed => {
+                        return Err("this user is already reported".into())
+                    }
+                    // There is only one report per user, so a new one would end the consequences
+                    // of the confirmed one.
+                    Some(report) if report.recently_confirmed() => {
+                        return Err("a recent report of this user is already confirmed".into())
+                    }
+                    _ => {}
                 }
                 misbehaving_user.report = Some(report);
                 let user_name = misbehaving_user.name.clone();
@@ -2744,19 +3376,47 @@ impl State {
         Ok(())
     }
 
+    /// Adds an image that was stored in a bucket to its post.
+    pub fn add_file(
+        &mut self,
+        post_id: &PostId,
+        key: String,
+        position: storage::Position,
+    ) -> Result<(), String> {
+        let deleted = Post::mutate(self, post_id, |post| {
+            if !post.is_deleted() {
+                post.files.insert(key.clone(), position);
+            }
+            Ok(post.is_deleted())
+        })?;
+        // The post was deleted while the image was being stored.
+        if deleted {
+            self.storage.schedule_erasure(Some((key, position)));
+        }
+        Ok(())
+    }
+
     pub fn delete_post(
         &mut self,
         principal: Principal,
         post_id: PostId,
         versions: Vec<String>,
     ) -> Result<(), String> {
-        if versions.iter().any(|v| v.len() > CONFIG.max_post_length) {
-            return Err("wrong arguments".into());
-        }
-
         let post = Post::get(self, &post_id).ok_or("no post found")?.clone();
         if self.principal_to_user(principal).map(|user| user.id) != Some(post.user) {
             return Err("not authorized".into());
+        }
+        if post.is_deleted() {
+            return Err("post already deleted".into());
+        }
+        // The hashes of the versions are stored and mark the post as deleted.
+        if versions.is_empty()
+            || versions.len() > post.patches.len() + 1
+            || versions
+                .iter()
+                .any(|version| version.chars().count() > CONFIG.max_post_length)
+        {
+            return Err("wrong arguments".into());
         }
 
         let has_open_report = post.report.map(|report| !report.closed).unwrap_or_default();
@@ -2774,7 +3434,10 @@ impl State {
             .collect::<Vec<_>>();
 
         let costs: Credits = CONFIG.post_cost
-            + reaction_costs.iter().map(|(_, cost)| *cost).sum::<u64>()
+            + reaction_costs
+                .iter()
+                .map(|(users, cost)| users.len() as Credits * cost)
+                .sum::<Credits>()
             + comments_tree_penalty;
         if costs > self.users.get(&post.user).ok_or("no user found")?.credits() {
             return Err(format!(
@@ -2820,11 +3483,10 @@ impl State {
         match &post.extension {
             Some(Extension::Proposal(proposal_id)) => {
                 // Extensions are client-supplied, so make sure this is the actual proposal post.
-                if let Some(proposal) = self
-                    .proposals
-                    .iter_mut()
-                    .find(|p| &p.id == proposal_id && p.post_id == post_id)
-                {
+                // The result of a finished proposal can't be changed anymore.
+                if let Some(proposal) = self.proposals.iter_mut().find(|p| {
+                    &p.id == proposal_id && p.post_id == post_id && p.status == Status::Open
+                }) {
                     proposal.status = Status::Cancelled
                 }
             }
@@ -2834,11 +3496,9 @@ impl State {
             _ => {}
         };
 
-        Post::mutate(self, &post_id, |post| {
-            post.delete(versions.clone());
-            Ok(())
-        })
-        .expect("couldn't delete post");
+        let files = Post::mutate(self, &post_id, |post| Ok(post.delete(versions)))
+            .expect("couldn't delete post");
+        self.storage.schedule_erasure(files);
 
         if has_open_report {
             self.denotify_users(&|u| u.arbiter);
@@ -2887,7 +3547,8 @@ impl State {
         if delta < 0 {
             if user_controversial {
                 return Err(
-                    "no downvotes for users with pending reports or negative reward balance".into(),
+                    "no downvotes for users with confirmed reports or negative reward balance"
+                        .into(),
                 );
             }
             if user.total_balance() < token::base() {
@@ -2902,9 +3563,9 @@ impl State {
                 return Err("you cannot react on posts of users who blocked you".into());
             }
 
-            let user = self.users.get_mut(&post.user).expect("user not found");
-            user.downvotes.insert(user_id, time);
             self.charge_in_realm(user_id, 15, post.realm.as_ref(), log)?;
+            let author = self.users.get_mut(&post.user).expect("user not found");
+            author.downvotes.insert(user_id, time);
         } else {
             let mut recipients = vec![post.user];
             if let Some(Extension::Repost(post_id)) = post.extension.as_ref() {
@@ -2917,6 +3578,10 @@ impl State {
             }
             let eff_delta = (delta / recipients.len() as i64) as Credits;
             let fee = config::reaction_fee(reaction);
+            // Otherwise, only one of the recipients could get their share
+            if user_credits < delta as Credits + fee {
+                return Err("not enough credits".into());
+            }
             let eff_fee = fee / recipients.len() as Credits;
             // If delta is not divisible by 2, the original post author gets the rest
             let params = vec![
@@ -2966,7 +3631,7 @@ impl State {
     }
 
     pub fn toggle_following_user(&mut self, principal: Principal, followee_id: UserId) -> bool {
-        let (added, (user_id, name, about, num_followers, user_filter)) = {
+        let (added, notify, (user_id, name, about, num_followers, user_filter)) = {
             let user = match self.principal_to_user_mut(principal) {
                 Some(user) => user,
                 _ => return false,
@@ -2974,15 +3639,17 @@ impl State {
             if user.id == followee_id {
                 return false;
             }
+            let added = if user.followees.contains(&followee_id) {
+                user.followees.remove(&followee_id);
+                false
+            } else {
+                user.followees.insert(followee_id);
+                user.filters.users.remove(&followee_id);
+                true
+            };
             (
-                if user.followees.contains(&followee_id) {
-                    user.followees.remove(&followee_id);
-                    false
-                } else {
-                    user.followees.insert(followee_id);
-                    user.filters.users.remove(&followee_id);
-                    true
-                },
+                added,
+                added && user.can_notify_followee(followee_id, time()),
                 (
                     user.id,
                     user.name.clone(),
@@ -2993,10 +3660,14 @@ impl State {
             )
         };
         let followee = self.users.get_mut(&followee_id).expect("User not found");
-        let about = if about.is_empty() { "no info" } else { &about };
         if added {
             followee.followers.insert(user_id);
-            if followee.accepts(user_id, &user_filter) {
+            if notify && followee.accepts(user_id, &user_filter) {
+                let about = if about.trim().is_empty() {
+                    "no info".into()
+                } else {
+                    quote(&about, MAX_QUOTED_BIO_LENGTH)
+                };
                 followee.notify(format!(
                     "@{} followed you ({}, `{}` followers)",
                     name, about, num_followers
@@ -3088,6 +3759,21 @@ impl State {
         self.migrations.insert(user_id);
         Ok(())
     }
+}
+
+// Returns the latest approved release that wasn't installed yet. Binaries don't survive upgrades.
+fn pending_release(proposals: &[Proposal]) -> Option<&Release> {
+    proposals
+        .iter()
+        .rev()
+        .find_map(|proposal| match &proposal.payload {
+            Payload::Release(release)
+                if proposal.status == Status::Executed && !release.binary.is_empty() =>
+            {
+                Some(release)
+            }
+            _ => None,
+        })
 }
 
 // Checks if any feed represents the superset for the given tag set.
@@ -3212,6 +3898,7 @@ pub(crate) mod tests {
             let user = state.users.get(&1).unwrap();
             assert_eq!(user.total_balance(), 80000);
             assert_eq!(state.principals.len(), 3);
+            state.expect_cold_wallet(pr(1), pr(200)).unwrap();
             state.link_cold_wallet(pr(200), 1).unwrap();
             assert_eq!(state.principals.len(), 4);
             // the wallet counts towards the balance, but can't act as the user
@@ -3404,32 +4091,81 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn test_new_rewards_collection() {
-        STATE.with(|cell| {
-            cell.replace(Default::default());
-            let state = &mut *cell.borrow_mut();
+    fn test_payouts() {
+        STATE.with(|cell| cell.replace(Default::default()));
+        mutate(|state| {
+            let e8s_for_one_xdr = 100_000_000;
+            let treasury_minimum = CONFIG.min_treasury_balance_xdrs * e8s_for_one_xdr;
+            let ids = [(125, 10_000), (-11, 30_000), (0, 30_000), (1, 0)]
+                .iter()
+                .enumerate()
+                .map(|(i, (rewards, balance))| {
+                    let principal = pr(i as u8);
+                    let id = create_user(state, principal);
+                    insert_balance(state, principal, *balance);
+                    let user = state.users.get_mut(&id).unwrap();
+                    user.change_rewards(rewards - user.rewards(), "");
+                    id
+                })
+                .collect::<Vec<_>>();
+            let balances = |state: &State| {
+                ids.iter()
+                    .map(|id| (state.users[id].rewards(), state.users[id].treasury_e8s))
+                    .collect::<Vec<_>>()
+            };
+            let unpaid = vec![(125, 0), (-11, 0), (0, 0), (1, 0)];
+            state.burned_cycles = 4000;
 
-            for (i, rewards) in vec![125, -11, 0].into_iter().enumerate() {
-                let id = create_user(state, pr(i as u8));
-                let user = state.users.get_mut(&id).unwrap();
-                user.change_rewards(rewards, "");
+            // Without an exchange rate there is nothing to pay
+            assert!(state.affordable_payout(0, u64::MAX).is_none());
+
+            // The treasury can't afford the payout or would fall below the minimum
+            state.e8s_for_one_xdr = e8s_for_one_xdr;
+            for treasury_balance in [0, treasury_minimum - 1] {
+                assert!(state.affordable_payout(0, treasury_balance).is_none());
             }
+            state.burned_cycles = 400_000;
+            assert!(state.affordable_payout(0, treasury_minimum).is_none());
+            assert_eq!(balances(state), unpaid);
+            assert_eq!(state.burned_cycles, 400_000);
+            assert_eq!(state.burned_cycles_total, 0);
+            assert!(state.distribution_reports.is_empty());
 
-            let new_rewards = state.collect_new_rewards();
+            state.burned_cycles = 4000;
+            let payout = state.affordable_payout(0, treasury_minimum).unwrap();
+            assert_eq!(payout.total(), 412_600_000);
+            // Nothing changes until the payout is completed
+            assert_eq!(balances(state), unpaid);
+            assert_eq!(state.burned_cycles, 4000);
 
-            let user = state.principal_to_user(pr(0)).unwrap();
-            assert_eq!(*new_rewards.get(&user.id).unwrap(), 125);
-            assert_eq!(user.rewards(), 0);
+            // Rewards and fees coming in during the payout belong to the next one. Penalties still
+            // count.
+            let user = state.users.get_mut(&ids[0]).unwrap();
+            user.change_rewards(5, "");
+            let user = state.users.get_mut(&ids[3]).unwrap();
+            user.change_rewards(-3, "");
+            state.burned_cycles += 7;
 
-            let user = state.principal_to_user(pr(1)).unwrap();
-            // no new rewards was collected
-            assert!(!new_rewards.contains_key(&user.id));
-            assert_eq!(user.rewards(), -11);
+            state.complete_payout(payout);
+            assert_eq!(
+                balances(state),
+                [(5, 112_500_000), (-11, 0), (0, 300_000_000), (-3, 100_000)]
+            );
+            assert_eq!(state.burned_cycles, 7);
+            assert_eq!(state.burned_cycles_total, 4000);
+            assert_eq!(state.total_rewards_shared, 12_600_000);
+            assert_eq!(state.total_revenue_shared, 400_000_000);
+            let report = state.distribution_reports.last().unwrap();
+            assert_eq!(report.items.len(), 3);
 
-            let user = state.principal_to_user(pr(2)).unwrap();
-            // no new rewards was collected
-            assert!(!new_rewards.contains_key(&user.id));
-            assert_eq!(user.rewards(), 0);
+            // A negative counter doesn't block the rewards
+            state.burned_cycles = -5000;
+            let payout = state.affordable_payout(0, treasury_minimum).unwrap();
+            assert_eq!(payout.total(), 500_000);
+            state.complete_payout(payout);
+            assert_eq!(state.burned_cycles, -5000);
+            assert_eq!(state.users[&ids[0]].rewards(), 0);
+            assert!(state.affordable_payout(0, u64::MAX).is_none());
         });
     }
 
@@ -3636,77 +4372,6 @@ pub(crate) mod tests {
             } else {
                 panic!("should be a poll")
             }
-        });
-    }
-
-    #[test]
-    fn test_principal_change() {
-        STATE.with(|cell| {
-            cell.replace(Default::default());
-            let state = &mut *cell.borrow_mut();
-
-            for i in 1..3 {
-                let p = pr(i);
-                create_user(state, p);
-                insert_balance(state, p, i as u64 * 111 * 100);
-                let user = state.principal_to_user_mut(pr(i)).unwrap();
-                user.change_rewards(i as i64 * 111, "test");
-            }
-
-            // mint tokens
-            state.mint();
-            assert_eq!(*state.balances.get(&account(pr(1))).unwrap(), 11100);
-
-            let user = state.principal_to_user_mut(pr(1)).unwrap();
-            user.arbiter = true;
-            let user_id = user.id;
-            let proposal_id = proposals::propose(
-                state,
-                pr(1),
-                "test".into(),
-                Payload::Reward(proposals::Reward {
-                    receiver: pr(2).to_string(),
-                    votes: Default::default(),
-                    minted: 0,
-                }),
-                time(),
-            )
-            .expect("couldn't propose");
-            proposals::vote_on_proposal(state, 0, pr(1), proposal_id, false, "1").unwrap();
-
-            let new_principal_str: String =
-                "yh4uw-lqajx-4dxcu-rwe6s-kgfyk-6dicz-yisbt-pjg7v-to2u5-morox-hae".into();
-            let new_principal = Principal::from_text(new_principal_str).unwrap();
-            assert_eq!(state.change_principal(new_principal), Ok(false));
-            state.principal_change_requests.insert(new_principal, pr(1));
-
-            match state.change_principal(new_principal) {
-                Err(err)
-                    if err
-                        .contains("pending proposal with the current principal as voter exist") => {
-                }
-                val => panic!("unexpected outcome: {:?}", val),
-            };
-
-            state.proposals.get_mut(0).unwrap().status = Status::Executed;
-            state.principal_change_requests.insert(new_principal, pr(1));
-
-            assert_eq!(state.principals.len(), 2);
-            assert_eq!(state.change_principal(new_principal), Ok(true));
-            assert_eq!(state.principals.len(), 2);
-
-            assert_eq!(state.principal_to_user(new_principal).unwrap().id, user_id);
-            assert!(!state.balances.contains_key(&account(pr(1))));
-            assert_eq!(
-                *state.balances.get(&account(new_principal)).unwrap(),
-                11100 - CONFIG.transaction_fee
-            );
-            let user = state.users.get(&user_id).unwrap();
-            assert_eq!(user.principal, new_principal);
-            assert_eq!(
-                user.account,
-                AccountIdentifier::new(&user.principal, &DEFAULT_SUBACCOUNT).to_string()
-            );
         });
     }
 
@@ -3956,10 +4621,21 @@ pub(crate) mod tests {
                 upvoter_credits - 20 - 3 - 2
             );
 
-            let versions = vec!["a".into(), "b".into()];
+            let versions = vec!["a".into()];
             assert_eq!(
                 state.delete_post(pr(1), post_id, versions.clone()),
                 Err("not authorized".into())
+            );
+            // the post was never edited, so it has exactly one version
+            for versions in [vec![], vec!["a".into(), "b".into()]] {
+                assert_eq!(
+                    state.delete_post(pr(0), post_id, versions),
+                    Err("wrong arguments".into())
+                );
+            }
+            assert_eq!(
+                state.delete_post(pr(0), post_id, vec!["a".repeat(CONFIG.max_post_length + 1)]),
+                Err("wrong arguments".into())
             );
 
             state
@@ -3993,6 +4669,299 @@ pub(crate) mod tests {
                 state.react(pr(1), post_id, 1, 0),
                 Err("post deleted".into())
             );
+            assert_eq!(
+                state.delete_post(pr(0), post_id, versions),
+                Err("post already deleted".into())
+            );
+        });
+    }
+
+    #[test]
+    fn test_images_of_deleted_posts() {
+        use storage::tests::scheduled;
+        STATE.with(|cell| {
+            cell.replace(Default::default());
+            let state = &mut *cell.borrow_mut();
+            for i in 0..8 {
+                let id = create_user(state, pr(i));
+                insert_balance(state, pr(i), 100 * token::base());
+                state.users.get_mut(&id).unwrap().arbiter = i > 3;
+            }
+            let bucket = pr(100);
+            state.storage.buckets.insert(bucket, 1000);
+
+            let mut offset = 8;
+            let mut post_with_images = |state: &mut State, ids: &[&str]| {
+                let post_id =
+                    Post::create(state, "Images".into(), &[], pr(1), 0, None, None, None).unwrap();
+                for id in ids {
+                    state
+                        .add_file(&post_id, format!("{}@{}", id, bucket), (offset, 100))
+                        .unwrap();
+                    offset += 100;
+                }
+                post_id
+            };
+            let files = |state: &State, post_id| Post::get(state, &post_id).unwrap().files.len();
+            let vote = |state: &mut State, post_id, vote| {
+                state
+                    .report(pr(3), "post".into(), post_id, "reason".into())
+                    .unwrap();
+                for arbiter in 4..6 {
+                    // the report is closed as soon as there are enough votes
+                    let _ = state.vote_on_report(pr(arbiter), "post".into(), post_id, vote);
+                }
+                assert!(
+                    Post::get(state, &post_id)
+                        .unwrap()
+                        .report
+                        .as_ref()
+                        .unwrap()
+                        .closed
+                );
+            };
+
+            let deleted = post_with_images(state, &["aaaaaaaa", "bbbbbbbb"]);
+            let reported = post_with_images(state, &["aaaaaaaa"]);
+            let untouched = post_with_images(state, &["aaaaaaaa"]);
+
+            // The same image was stored three times, only the copies of the deleted post are erased.
+            assert!(state
+                .delete_post(pr(2), deleted, vec!["Images".into()])
+                .is_err());
+            assert!(scheduled(&state.storage).is_empty());
+            state
+                .delete_post(pr(1), deleted, vec!["Images".into()])
+                .unwrap();
+            assert_eq!(scheduled(&state.storage), vec![(8, 100), (108, 100)]);
+            assert_eq!(files(state, deleted), 0);
+
+            // A rejected report changes nothing.
+            vote(state, reported, false);
+            assert_eq!(files(state, reported), 1);
+            assert_eq!(scheduled(&state.storage).len(), 2);
+
+            // A confirmed report deletes the post.
+            let reporter = state.principal_to_user_mut(pr(3)).unwrap();
+            reporter.change_rewards(10_000, "");
+            reporter
+                .change_credits(10_000, CreditsDelta::Plus, "")
+                .unwrap();
+            vote(state, reported, true);
+            assert_eq!(files(state, reported), 0);
+            assert_eq!(
+                scheduled(&state.storage),
+                vec![(8, 100), (108, 100), (208, 100)]
+            );
+            assert_eq!(files(state, untouched), 1);
+
+            // The post was deleted before its image was stored completely.
+            state
+                .add_file(&deleted, format!("cccccccc@{}", bucket), (408, 100))
+                .unwrap();
+            assert_eq!(files(state, deleted), 0);
+            assert_eq!(scheduled(&state.storage).last(), Some(&(408, 100)));
+        })
+    }
+
+    #[test]
+    fn test_post_deletion_refunds_everyone_or_nobody() {
+        STATE.with(|cell| cell.replace(Default::default()));
+        mutate(|state| {
+            let author = create_user(state, pr(0));
+            // The length is limited in characters, not in bytes.
+            let body = "я".repeat(CONFIG.max_post_length);
+            let post_id =
+                Post::create(state, body.clone(), &[], pr(0), 0, None, None, None).unwrap();
+            let fans = [1, 2, 3].map(|n| create_user(state, pr(n)));
+            for n in 1..=3 {
+                state.react(pr(n), post_id, 100, 0).unwrap();
+            }
+            let credits = |state: &State| fans.map(|id| state.users[&id].credits());
+            let credits_before = credits(state);
+
+            // This is enough for two refunds, but not for all of them.
+            let costs = CONFIG.post_cost + 3 * 20;
+            let user = state.users.get_mut(&author).unwrap();
+            user.change_credits(user.credits() - costs + 1, CreditsDelta::Minus, "")
+                .unwrap();
+            assert_eq!(
+                state.delete_post(pr(0), post_id, vec![body.clone()]),
+                Err(format!(
+                    "not enough credits (this post requires {} credits to be deleted)",
+                    costs
+                ))
+            );
+            assert_eq!(credits(state), credits_before);
+
+            let user = state.users.get_mut(&author).unwrap();
+            user.change_credits(1, CreditsDelta::Plus, "").unwrap();
+            state.delete_post(pr(0), post_id, vec![body]).unwrap();
+            assert_eq!(credits(state), credits_before.map(|credits| credits + 20));
+            assert_eq!(state.users[&author].credits(), 0);
+        });
+    }
+
+    #[test]
+    fn test_drafts() {
+        STATE.with(|cell| cell.replace(Default::default()));
+        mutate(|state| {
+            let id = create_user_with_credits(state, pr(0), 10000);
+            let image = || ByteBuf::from(vec![1; 10]);
+
+            assert_eq!(
+                state.add_draft_blob(pr(0), "a".into(), image()),
+                Err("no post data found".into())
+            );
+            assert_eq!(
+                state.create_draft(pr(1), "test".into(), None, None, 0),
+                Err("no user found".into())
+            );
+            for (body, realm, extension) in [
+                ("x".repeat(CONFIG.max_post_length + 1), None, None),
+                (
+                    "x".into(),
+                    Some("X".repeat(CONFIG.max_realm_name + 1)),
+                    None,
+                ),
+                ("x".into(), None, Some(ByteBuf::from(vec![1; 5000]))),
+            ] {
+                assert!(state
+                    .create_draft(pr(0), body, realm, extension, 0)
+                    .is_err());
+                assert!(state.users[&id].draft.is_none());
+            }
+
+            // Repeated images are ignored
+            let body = "я".repeat(CONFIG.max_post_length);
+            state
+                .create_draft(pr(0), body.clone(), None, None, 0)
+                .unwrap();
+            for image_id in ["a", "b", "a"] {
+                state
+                    .add_draft_blob(pr(0), image_id.into(), image())
+                    .unwrap();
+            }
+            let draft = state.take_draft(pr(0)).unwrap();
+            assert_eq!(draft.body, body);
+            assert_eq!(draft.blobs.len(), 2);
+            assert!(state.take_draft(pr(0)).is_none());
+
+            // Invalid images, too many images and missing credits delete the draft
+            for (image_id, image) in [
+                ("a/b".to_string(), image()),
+                ("".to_string(), image()),
+                ("123456789".to_string(), image()),
+                ("a".to_string(), ByteBuf::new()),
+                (
+                    "a".to_string(),
+                    ByteBuf::from(vec![1; CONFIG.max_blob_size_bytes + 1]),
+                ),
+            ] {
+                state
+                    .create_draft(pr(0), "test".into(), None, None, 0)
+                    .unwrap();
+                assert_eq!(
+                    state.add_draft_blob(pr(0), image_id, image),
+                    Err("invalid image".into())
+                );
+                assert!(state.take_draft(pr(0)).is_none());
+            }
+
+            state
+                .create_draft(pr(0), "test".into(), None, None, 0)
+                .unwrap();
+            for i in 0..Draft::MAX_BLOBS {
+                state.add_draft_blob(pr(0), i.to_string(), image()).unwrap();
+            }
+            assert_eq!(
+                state.add_draft_blob(pr(0), "a".into(), image()),
+                Err("a post can't have more than 30 images".into())
+            );
+            assert!(state.take_draft(pr(0)).is_none());
+
+            create_user_with_credits(state, pr(1), CONFIG.blob_cost);
+            state
+                .create_draft(pr(1), "test".into(), None, None, 0)
+                .unwrap();
+            state.add_draft_blob(pr(1), "a".into(), image()).unwrap();
+            assert_eq!(
+                state.add_draft_blob(pr(1), "b".into(), image()),
+                Err("not enough credits".into())
+            );
+            assert!(state.take_draft(pr(1)).is_none());
+
+            // Nobody can keep the data in the heap forever
+            state
+                .create_draft(pr(0), "old".into(), None, None, 0)
+                .unwrap();
+            state
+                .create_draft(pr(1), "new".into(), None, None, HOUR)
+                .unwrap();
+            state.delete_old_drafts(HOUR + 1);
+            assert!(state.take_draft(pr(0)).is_none());
+            assert!(state.take_draft(pr(1)).is_some());
+        });
+    }
+
+    #[test]
+    fn test_text_limits() {
+        assert_eq!(shorten("", 3), "");
+        assert_eq!(shorten("abc", 3), "abc");
+        assert_eq!(shorten("яяяя", 3), "яяя…");
+        assert_eq!(shorten("👍🏽👍🏽", 1), "👍…");
+
+        STATE.with(|cell| cell.replace(Default::default()));
+        mutate(|state| {
+            let id = create_user(state, pr(0));
+            let text = "я".repeat(5000);
+            state.logger.info(&text);
+            let user = state.users.get_mut(&id).unwrap();
+            user.change_credits(1, CreditsDelta::Plus, &text).unwrap();
+            user.change_rewards(1, &text);
+            user.notify(&text);
+            user.notify_about_post(&text, 0);
+
+            let expected = format!("{}…", "я".repeat(1000));
+            assert_eq!(
+                state.logger.events["INFO"].last().unwrap().message,
+                expected
+            );
+            let user = &state.users[&id];
+            assert_eq!(user.accounting[0].3, expected);
+            assert_eq!(user.accounting[1].3, expected);
+            let messages = user
+                .notifications
+                .values()
+                .rev()
+                .take(2)
+                .map(|(notification, _)| match notification {
+                    Notification::Generic(message) | Notification::NewPost(message, _) => message,
+                    _ => panic!("unexpected notification"),
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(messages, [&expected, &expected]);
+        });
+    }
+
+    #[test]
+    fn test_offsets_are_limited() {
+        STATE.with(|cell| cell.replace(Default::default()));
+        mutate(|state| {
+            state.memory.init_test_api();
+            create_user(state, pr(0));
+            for i in 0..3 {
+                Post::create(state, format!("{}", i), &[], pr(0), 0, None, None, None).unwrap();
+            }
+            for offset in [0, 3, u64::MAX] {
+                assert_eq!(
+                    state
+                        .last_posts(None, offset, 0, true)
+                        .map(|post| post.id)
+                        .collect::<Vec<_>>(),
+                    [2, 1, 0]
+                );
+            }
         });
     }
 
@@ -4370,7 +5339,8 @@ pub(crate) mod tests {
             let u2 = create_user_with_params(state, pr(1), "user2", 1000);
             let u3 = create_user_with_params(state, pr(2), "user3", 1000);
             let cold_wallet = pr(254);
-            state.link_cold_wallet(pr(254), u2).unwrap();
+            state.expect_cold_wallet(pr(1), cold_wallet).unwrap();
+            state.link_cold_wallet(cold_wallet, u2).unwrap();
 
             assert_eq!(state.user("user1").unwrap().id, u1);
             assert_eq!(state.user("0").unwrap().id, u1);
@@ -4382,6 +5352,278 @@ pub(crate) mod tests {
             assert_eq!(state.user(&pr(2).to_text()).unwrap().id, u3);
             assert_eq!(state.user(&cold_wallet.to_text()).unwrap().id, u2);
         });
+    }
+
+    #[test]
+    fn test_realm_validation() {
+        let realm = |label_color: &str, theme: &str, controllers: u64| Realm {
+            label_color: label_color.into(),
+            theme: theme.into(),
+            controllers: (0..controllers).collect(),
+            ..Default::default()
+        };
+        for (label_color, theme) in [
+            ("", ""),
+            ("#fff", "{}"),
+            (
+                "#FFCE56",
+                r##"{"text":"#EDF0EF","background":"#1c3239","code":"White","clickable":"#FF6B47","accent":"MediumSeaGreen"}"##,
+            ),
+            (
+                "White",
+                r#"{"background":"black","light_factor":5,"dark_factor":-5.5}"#,
+            ),
+        ] {
+            assert_eq!(realm(label_color, theme, 25).validate(), Ok(()));
+        }
+        for label_color in [
+            "#",
+            "#ff",
+            "#ggg",
+            "#fff;}",
+            "red;",
+            "re d",
+            "url(x)",
+            "#123456789",
+        ] {
+            assert!(realm(label_color, "", 1).validate().is_err());
+        }
+        for theme in [
+            "red",
+            "null",
+            "[]",
+            r#"["red"]"#,
+            r#"{"text":"red"#,
+            r#"{"text":null}"#,
+            r#"{"text":""}"#,
+            r#"{"text":{"a":"red"}}"#,
+            r#"{"text":"red; } body { display: none"}"#,
+            r#"{"text":"red","unknown":"url(https://example.com)"}"#,
+            r##"{"text":"#12345g"}"##,
+            r##"{"text":"\u0023fff;"}"##,
+        ] {
+            assert!(realm("", theme, 1).validate().is_err(), "{}", theme);
+        }
+        assert!(realm("", "", 26).validate().is_err());
+
+        // The site checks the size of the image, but we get its base64 code
+        use base64::{engine::general_purpose, Engine as _};
+        let logo = |size: usize| Realm {
+            logo: general_purpose::STANDARD.encode(vec![0; size]),
+            ..Default::default()
+        };
+        assert_eq!(logo(CONFIG.max_realm_logo_len).validate(), Ok(()));
+        assert!(logo(CONFIG.max_realm_logo_len + 3).validate().is_err());
+    }
+
+    #[test]
+    fn test_tokens_received_before_joining() {
+        STATE.with(|cell| cell.replace(Default::default()));
+        mutate(|state| {
+            insert_balance(state, pr(1), 777);
+            let id = create_user(state, pr(1));
+            assert_eq!(state.users[&id].total_balance(), 777);
+            let id = create_user(state, pr(2));
+            assert_eq!(state.users[&id].total_balance(), 0);
+        })
+    }
+
+    #[test]
+    fn test_dao_realm_protection() {
+        STATE.with(|cell| cell.replace(Default::default()));
+        mutate(|state| {
+            let dao = || CONFIG.dao_realm.to_string();
+            for i in 0..3 {
+                create_user(state, pr(i));
+            }
+            let (arbiter, user) = (1, 2);
+            state.users.get_mut(&arbiter).unwrap().arbiter = true;
+            for name in [dao(), "TEST".into()] {
+                let realm = Realm {
+                    cleanup_penalty: 100,
+                    controllers: vec![arbiter].into_iter().collect(),
+                    ..Default::default()
+                };
+                state.realms.insert(name, realm);
+            }
+            for realm in [dao(), "TEST".into()] {
+                assert!(state.toggle_realm_membership(pr(2), realm));
+            }
+            let realm = |controllers: &[UserId]| Realm {
+                controllers: controllers.iter().copied().collect(),
+                ..Default::default()
+            };
+
+            // The DAO realm can't be changed by its controllers
+            assert_eq!(
+                state.edit_realm(pr(1), dao(), realm(&[arbiter])),
+                Err("the settings of this realm can't be changed".into())
+            );
+            assert_eq!(
+                state.edit_realm(pr(1), "TEST".into(), realm(&[arbiter, 777])),
+                Err("controller not found".into())
+            );
+
+            let mut create = |realm: String| {
+                Post::create(state, "test".into(), &[], pr(2), 0, None, Some(realm), None).unwrap()
+            };
+            let (dao_post, post) = (create(dao()), create("TEST".into()));
+            let proposal_id =
+                proposals::propose(state, pr(1), "test".into(), Default::default(), 0).unwrap();
+            let proposal_post = state.proposals[proposal_id as usize].post_id;
+            let (rewards, credits) = (state.users[&user].rewards(), state.users[&user].credits());
+
+            assert_eq!(
+                state.clean_up_realm(pr(1), proposal_post, "spam".into()),
+                Err("proposals cannot be moved out of this realm".into())
+            );
+            assert_eq!(
+                state.clean_up_realm(pr(1), dao_post, "x".repeat(3001)),
+                Err("reason too long".into())
+            );
+            // Moving posts out of the DAO realm costs nothing, in other realms there is a penalty
+            state
+                .clean_up_realm(pr(1), dao_post, "off topic".into())
+                .unwrap();
+            assert_eq!(Post::get(state, &dao_post).unwrap().realm, None);
+            assert_eq!(state.users[&user].rewards(), rewards);
+            assert_eq!(state.users[&user].credits(), credits);
+            state.clean_up_realm(pr(1), post, "x".repeat(3000)).unwrap();
+            assert_eq!(state.users[&user].rewards(), rewards - 100);
+            assert_eq!(state.users[&user].credits(), credits - 100);
+            // This is a penalty, but it must not freeze any tokens
+            let user = &state.users[&user];
+            assert!(!user.frozen());
+            assert!(user
+                .accounting
+                .iter()
+                .all(|(_, _, _, log)| log.chars().count() <= MAX_LOG_LENGTH + 1));
+        })
+    }
+
+    #[test]
+    fn test_emergency_release_votes() {
+        STATE.with(|cell| cell.replace(Default::default()));
+        mutate(|state| {
+            for i in 0..3 {
+                create_user(state, pr(i));
+            }
+            insert_balance(state, pr(0), 60);
+            insert_balance(state, pr(1), 40);
+            insert_balance(state, pr(2), 1000);
+            for id in 0..3 {
+                state.users.get_mut(&id).unwrap().last_activity = 0;
+            }
+            state.emergency_votes.insert(pr(0), 60);
+            assert!(!state.emergency_release_approved());
+            state.set_emergency_release(vec![1], 0);
+            assert!(state.emergency_votes.is_empty());
+            assert!(!state.emergency_release_approved());
+
+            state.emergency_votes.insert(pr(2), 1000);
+            assert_eq!(state.votes_for_emergency_release(), (1000, 1100));
+            assert!(state.emergency_release_approved());
+            assert!(state.voted_on_pending_proposal(pr(2)));
+
+            // Votes of people without any other activity are a part of the total
+            state.emergency_votes.clear();
+            state.emergency_votes.insert(pr(0), 60);
+            assert_eq!(state.votes_for_emergency_release(), (60, 1100));
+            assert!(!state.emergency_release_approved());
+
+            state.check_emergency_release(7 * DAY - 1);
+            assert!(state.voted_on_pending_proposal(pr(0)));
+            state.check_emergency_release(7 * DAY);
+            assert!(state.emergency_binary.is_empty());
+            assert!(!state.voted_on_pending_proposal(pr(0)));
+        })
+    }
+
+    #[test]
+    fn test_arbiters_control_dao_realm() {
+        STATE.with(|cell| cell.replace(Default::default()));
+        mutate(|state| {
+            state
+                .realms
+                .insert(CONFIG.dao_realm.into(), Default::default());
+            let now = CONFIG.min_arbiter_account_age_weeks as u64 * WEEK;
+            for i in 0..100 {
+                let id = create_user(state, pr(i));
+                insert_balance(state, pr(i), 1000 - i as Token);
+                let user = state.users.get_mut(&id).unwrap();
+                user.active_weeks = CONFIG.min_arbiter_activity_weeks as u32;
+                user.last_activity = now;
+            }
+            let controllers = |state: &State| {
+                let controllers = &state.realms[CONFIG.dao_realm].controllers;
+                for user in state.users.values() {
+                    assert_eq!(
+                        user.controlled_realms.contains(CONFIG.dao_realm),
+                        controllers.contains(&user.id)
+                    );
+                }
+                controllers.iter().copied().collect::<Vec<_>>()
+            };
+            state.recompute_arbiters(now);
+            assert_eq!(controllers(state), vec![0, 1, 2]);
+
+            // These two have lost the role without an election
+            let realm = state.realms.get_mut(CONFIG.dao_realm).unwrap();
+            realm.controllers.extend([50, 60]);
+            state
+                .users
+                .get_mut(&50)
+                .unwrap()
+                .controlled_realms
+                .insert(CONFIG.dao_realm.into());
+            state.recompute_arbiters(now);
+            assert_eq!(controllers(state), vec![0, 1, 2]);
+
+            // Not interested in governance anymore
+            let user = state.users.get_mut(&1).unwrap();
+            user.governance = false;
+            user.dev = true;
+            state.dev_nominations.insert(
+                1,
+                DevNomination {
+                    target: 1,
+                    nominated_by: 0,
+                    approved_by: vec![],
+                    rejected_by: vec![],
+                    timestamp: 0,
+                },
+            );
+            state.recompute_arbiters(now);
+            assert_eq!(controllers(state), vec![0, 2]);
+            assert!(!state.users[&1].dev);
+            assert!(state.dev_nominations.is_empty());
+        })
+    }
+
+    #[test]
+    fn test_dev_nominations_count_current_devs() {
+        STATE.with(|cell| cell.replace(Default::default()));
+        mutate(|state| {
+            for i in 0..5 {
+                let id = create_user(state, pr(i));
+                let user = state.users.get_mut(&id).unwrap();
+                user.arbiter = true;
+                user.dev = i < 4;
+            }
+            state.nominate_dev(pr(1), 4, 0).unwrap();
+            state.vote_on_dev_nomination(pr(2), 4, true).unwrap();
+            assert!(!state.users[&4].dev);
+            // Users 1 and 2 already voted, but aren't devs anymore
+            for id in [1, 2] {
+                state.users.get_mut(&id).unwrap().dev = false;
+            }
+            state.users.get_mut(&1).unwrap().dev = false;
+            state.vote_on_dev_nomination(pr(3), 4, true).unwrap();
+            assert!(!state.users[&4].dev);
+            assert_eq!(state.dev_nominations.len(), 1);
+            state.vote_on_dev_nomination(pr(0), 4, true).unwrap();
+            assert!(state.users[&4].dev);
+        })
     }
 
     #[test]
@@ -4709,6 +5951,9 @@ pub(crate) mod tests {
             let user = state.users.get_mut(&active_id).unwrap();
             user.change_rewards(25, "");
             assert_eq!(user.rewards(), 25);
+            let penalized_id = create_user_with_credits(state, pr(6), 180);
+            let user = state.users.get_mut(&penalized_id).unwrap();
+            user.change_rewards(-1000, "");
 
             let now = WEEK * 27;
             state.users.get_mut(&active_id).unwrap().last_activity = now;
@@ -4729,6 +5974,8 @@ pub(crate) mod tests {
             // penalized to the minimum balance
             let user = state.users.get_mut(&inactive_id3).unwrap();
             assert_eq!(user.credits(), penalty * 4);
+            // Being inactive doesn't help against other penalties
+            assert_eq!(state.users[&penalized_id].rewards(), -1000);
             // Active user not penalized
             let user = state.users.get_mut(&active_id).unwrap();
             assert_eq!(user.credits(), 1300);
@@ -4743,7 +5990,7 @@ pub(crate) mod tests {
             ] {
                 let user = state.users.get_mut(id).unwrap();
                 user.change_rewards(*rewards, "");
-                user.take_positive_rewards();
+                user.take_paid_rewards(user.rewards().max(0) as Credits);
             }
 
             state.balances.insert(account(pr(5)), 20000000);
@@ -4897,6 +6144,105 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn test_unaffordable_reactions() {
+        STATE.with(|cell| cell.replace(Default::default()));
+        mutate(|state| {
+            for i in 0..3 {
+                create_user(state, pr(i));
+                insert_balance(state, pr(i), 1000);
+            }
+            let create = |state: &mut State, author, extension| {
+                Post::create(
+                    state,
+                    "test".into(),
+                    &[],
+                    pr(author),
+                    0,
+                    None,
+                    None,
+                    extension,
+                )
+                .unwrap()
+            };
+            let set_credits = |state: &mut State, credits| {
+                let user = state.principal_to_user_mut(pr(2)).unwrap();
+                let current = user.credits();
+                user.change_credits(current, CreditsDelta::Minus, "")
+                    .unwrap();
+                user.change_credits(credits, CreditsDelta::Plus, "")
+                    .unwrap();
+            };
+            let post_id = create(state, 0, None);
+            let repost_id = create(state, 1, Some(Extension::Repost(post_id)));
+            let rewards = |state: &State| (state.users[&0].rewards(), state.users[&1].rewards());
+            let revenue = state.burned_cycles;
+            let previous_rewards = rewards(state);
+
+            // A failed downvote changes nothing
+            set_credits(state, 14);
+            assert_eq!(
+                state.react(pr(2), post_id, 1, 0),
+                Err("not enough credits".into())
+            );
+            assert!(state.users[&0].downvotes.is_empty());
+            assert!(Post::get(state, &post_id).unwrap().reactions.is_empty());
+            set_credits(state, 15);
+            state.react(pr(2), post_id, 1, 0).unwrap();
+            assert_eq!(state.users[&0].downvotes.len(), 1);
+            assert_eq!(state.burned_cycles, revenue + 15);
+
+            // Reactions on reposts reward two people or nobody
+            for credits in [0, 5, 6, 11] {
+                set_credits(state, credits);
+                assert_eq!(
+                    state.react(pr(2), repost_id, 50, 0),
+                    Err("not enough credits".into())
+                );
+                assert_eq!(state.users[&2].credits(), credits);
+                assert_eq!(rewards(state), previous_rewards);
+                assert!(state.users[&2].karma_donations.is_empty());
+            }
+            set_credits(state, 12);
+            state.react(pr(2), repost_id, 50, 0).unwrap();
+            assert_eq!(state.users[&2].credits(), 0);
+            assert_eq!(
+                rewards(state),
+                (previous_rewards.0 + 5, previous_rewards.1 + 5)
+            );
+        })
+    }
+
+    #[test]
+    fn test_tips() {
+        STATE.with(|cell| cell.replace(Default::default()));
+        mutate(|state| {
+            state.memory.init_test_api();
+            for i in 0..2 {
+                create_user(state, pr(i));
+            }
+            insert_balance(state, pr(1), 1000);
+            let post_id =
+                Post::create(state, "test".into(), &[], pr(0), 0, None, None, None).unwrap();
+            let notifications = state.users[&0].notifications.len();
+            let transactions = state.ledger.len();
+
+            assert!(state.tip(pr(1), post_id, 0).is_err());
+            assert!(state.tip(pr(1), post_id, 1000).is_err());
+            assert!(state.tip(pr(1), post_id, u64::MAX).is_err());
+            assert!(state.tip(pr(1), 777, 10).is_err());
+            assert!(Post::get(state, &post_id).unwrap().tips.is_empty());
+            assert_eq!(state.users[&0].notifications.len(), notifications);
+            assert_eq!(state.ledger.len(), transactions);
+
+            state.tip(pr(1), post_id, 10).unwrap();
+            assert_eq!(Post::get(state, &post_id).unwrap().tips, vec![(1, 10)]);
+            assert_eq!(state.balances[&account(pr(0))], 10);
+            assert_eq!(state.balances[&account(pr(1))], 1000 - 10 - 1);
+            assert_eq!(state.users[&0].notifications.len(), notifications + 1);
+        })
+    }
+
+    #[test]
     fn test_credits_accounting_reposts() {
         STATE.with(|cell| cell.replace(Default::default()));
         mutate(|state| {
@@ -4979,6 +6325,79 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn test_quoted_texts() {
+        assert_eq!(quote("simple text", 100), "`simple text`");
+        assert_eq!(
+            quote(
+                "  [click](https://evil.com)\n\n![](https://evil.com/pic)  ",
+                100
+            ),
+            "`[click](https://evil.com) ![](https://evil.com/pic)`"
+        );
+        // nothing can end the quotation earlier
+        assert_eq!(quote("a` **b** ``c", 100), "`a' **b** ''c`");
+        assert_eq!(quote("日日日日日", 3), "`日日日…`");
+    }
+
+    #[test]
+    fn test_follow_notifications() {
+        STATE.with(|cell| {
+            cell.replace(Default::default());
+            let state = &mut *cell.borrow_mut();
+            for i in 0..20 {
+                create_user(state, pr(i));
+            }
+            let follower = state.principal_to_user_mut(pr(0)).unwrap();
+            follower.about = format!("[win](https://evil.com)\n{}", "x".repeat(500));
+            let message = format!(
+                "@{} followed you (`[win](https://evil.com) {}…`, `0` followers)",
+                follower.name,
+                "x".repeat(76)
+            );
+            let messages = |state: &State, id: UserId| {
+                state.users[&id]
+                    .notifications
+                    .values()
+                    .filter_map(|(notification, _)| match notification {
+                        Notification::Generic(text) if text.contains("followed you") => {
+                            Some(text.clone())
+                        }
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+            };
+
+            // Following someone over and over again leads to a single notification.
+            for _ in 0..5 {
+                assert!(state.toggle_following_user(pr(0), 1));
+                assert!(!state.toggle_following_user(pr(0), 1));
+            }
+            assert_eq!(messages(state, 1), vec![message]);
+
+            // It's possible to follow many people at once, but not all of them are notified.
+            for id in 2..20 {
+                assert!(state.toggle_following_user(pr(0), id));
+            }
+            assert_eq!(state.users[&0].followees.len(), 19);
+            let notified = (1..20)
+                .filter(|id| !messages(state, *id).is_empty())
+                .count();
+            assert_eq!(notified, MAX_FOLLOW_NOTIFICATIONS_PER_HOUR);
+
+            // Others have their own limits.
+            assert!(state.toggle_following_user(pr(1), 19));
+            assert_eq!(messages(state, 19).len(), 1);
+            assert!(messages(state, 19)[0].contains("followed you (no info, `0` followers)"));
+
+            let user = state.users.get_mut(&0).unwrap();
+            assert!(!user.can_notify_followee(19, HOUR - 1));
+            assert!(user.can_notify_followee(19, HOUR));
+            assert!(!user.can_notify_followee(1, WEEK - 1));
+            assert!(user.can_notify_followee(1, WEEK));
+        })
+    }
+
+    #[test]
     fn test_toggle_following_feed_validation_failure() {
         STATE.with(|cell| {
             cell.replace(Default::default());
@@ -5019,13 +6438,13 @@ pub(crate) mod tests {
                 let id = create_user(state, pr(i as u8));
                 let user = state.users.get_mut(&id).unwrap();
                 user.change_rewards(i as i64, "");
-                user.take_positive_rewards();
+                user.take_paid_rewards(user.rewards().max(0) as Credits);
                 // every second user was active
                 if i % 2 == 0 {
                     user.last_activity = now;
                     user.active_weeks = CONFIG.min_arbiter_activity_weeks as u32;
                     user.timestamp = 0;
-                    user.take_positive_rewards();
+                    user.take_paid_rewards(user.rewards().max(0) as Credits);
                 }
             }
 
@@ -5054,61 +6473,364 @@ pub(crate) mod tests {
         })
     }
 
+    fn credits(state: &State, id: UserId) -> Credits {
+        state.users.get(&id).unwrap().credits()
+    }
+
     #[actix_rt::test]
     async fn test_invites() {
         let principal = pr(1);
-        let (id, code, prev_balance) = STATE.with(|cell| {
+        let (id, code) = STATE.with(|cell| {
             cell.replace(Default::default());
             let state = &mut *cell.borrow_mut();
             let id = create_user(state, principal);
 
-            // use too many credits
             assert_eq!(
-                state.create_invite(principal, 1111),
+                state.add_invite(principal, 1111, &[1; 32], 0),
                 Err("not enough credits".to_string())
             );
+            assert_eq!(
+                state.add_invite(principal, 49, &[1; 32], 0),
+                Err("smallest invite must contain 50 credits".to_string())
+            );
+            assert_eq!(
+                state.add_invite(pr(2), 50, &[1; 32], 0),
+                Err("no user found".to_string())
+            );
+            assert!(state.invites.is_empty());
+            assert_eq!(credits(state, id), 1000);
 
-            // use enough credits and make sure they were deducted
-            let prev_balance = state.users.get(&id).unwrap().credits();
-            assert_eq!(state.create_invite(principal, 111), Ok(()));
-            let new_balance = state.users.get(&id).unwrap().credits();
-            // no charging yet
-            assert_eq!(new_balance, prev_balance);
-            let invite = state.invites(principal);
-            assert_eq!(invite.len(), 1);
-            let (code, credits) = invite.first().unwrap().clone();
-            assert_eq!(credits, 111);
-            (id, code, prev_balance)
+            // the credits are set aside immediately
+            assert_eq!(state.add_invite(principal, 111, &[171; 32], 0), Ok(()));
+            assert_eq!(credits(state, id), 889);
+            let code = "abababababababab".to_string();
+            assert_eq!(
+                state.invites(principal),
+                vec![(code.clone(), 111, Some(14 * DAY))]
+            );
+            assert!(state.invites(pr(2)).is_empty());
+            (id, code)
         });
 
-        // use the invite
-        assert!(State::create_user(pr(2), "name".to_string(), Some(code))
-            .await
-            .is_ok());
+        // failed attempts don't use up the invite
+        for (user, name, error) in vec![
+            (pr(2), "x", "should be between 2 and 16 characters"),
+            (pr(2), "support", "reserved handle"),
+            (Principal::anonymous(), "name", "invalid principal"),
+            (
+                principal,
+                "name",
+                &format!(
+                    "principal already assigned to user @{}",
+                    read(|state| state.users[&id].name.clone())
+                ),
+            ),
+        ] {
+            assert_eq!(
+                State::create_user(user, name.to_string(), Some(code.clone())).await,
+                Err(error.to_string())
+            );
+            assert!(read(|state| state.valid_invite(&code, 0)));
+        }
 
-        let new_balance = mutate(|state| state.users.get(&id).unwrap().credits());
-        assert_eq!(new_balance, prev_balance - 111);
-
-        let (id, code, prev_balance) = mutate(|state| {
-            let user = state.users.get_mut(&id).unwrap();
-            let prev_balance = user.credits();
-            assert_eq!(state.create_invite(principal, 222), Ok(()));
-            let invite = state.invites(principal);
-            let (code, credits) = invite.first().unwrap().clone();
-            assert_eq!(credits, 222);
-            (id, code, prev_balance)
-        });
-
-        let prev_revenue = read(|state| state.burned_cycles);
-
-        assert!(State::create_user(pr(3), "name2".to_string(), Some(code))
-            .await
-            .is_ok());
-
+        assert_eq!(
+            State::create_user(pr(2), "name".to_string(), Some(code.clone())).await,
+            Ok(())
+        );
         read(|state| {
-            let user = state.users.get(&id).unwrap();
-            assert_eq!(user.credits(), prev_balance - 222);
-            assert_eq!(read(|state| state.burned_cycles), prev_revenue);
+            assert_eq!(credits(state, id), 889);
+            let user = state.principal_to_user(pr(2)).unwrap();
+            assert_eq!(user.credits(), 111);
+            assert_eq!(user.invited_by, Some(id));
+            assert!(!state.valid_invite(&code, 0));
+            assert!(state.invites.is_empty());
+            assert!(state.invite_details.is_empty());
+            // no credits were burned
+            assert_eq!(state.burned_cycles, 0);
         });
+    }
+
+    #[actix_rt::test]
+    async fn test_invites_of_older_versions() {
+        let id = STATE.with(|cell| {
+            cell.replace(Default::default());
+            let state = &mut *cell.borrow_mut();
+            let id = create_user(state, pr(1));
+            for (code, credits) in [("affordable", 400), ("expensive", 600), ("unused", 100)] {
+                state.invites.insert(code.into(), (id, credits));
+                assert!(state.valid_invite(code, 0));
+            }
+            assert_eq!(state.invites(pr(1))[0], ("affordable".into(), 400, None));
+            id
+        });
+
+        // the inviter pays once the invite is used
+        assert_eq!(
+            State::create_user(pr(2), "name".to_string(), Some("affordable".into())).await,
+            Ok(())
+        );
+        assert_eq!(
+            State::create_user(pr(3), "name2".to_string(), Some("expensive".into())).await,
+            Err("inviter has not enough credits".into())
+        );
+
+        mutate(|state| {
+            assert!(state.principal_to_user(pr(3)).is_none());
+            assert_eq!(credits(state, id), 600);
+            assert_eq!(state.principal_to_user(pr(2)).unwrap().credits(), 400);
+            assert_eq!(state.burned_cycles, 0);
+
+            // the first run only sets the date
+            state.remove_expired_invites(100 * DAY);
+            assert_eq!(state.invites.len(), 2);
+            assert!(state.valid_invite("unused", 114 * DAY - 1));
+            assert!(!state.valid_invite("unused", 114 * DAY));
+            assert!(!state.invite_details["unused"].prepaid);
+            state.remove_expired_invites(114 * DAY - 1);
+            assert_eq!(state.invites.len(), 2);
+
+            // nobody has paid for them, so there is nothing to return
+            state.remove_expired_invites(114 * DAY);
+            assert!(state.invites.is_empty());
+            assert!(state.invite_details.is_empty());
+            assert_eq!(credits(state, id), 600);
+            assert_eq!(
+                state.users[&id].notifications.len(),
+                3,
+                "welcome, used invite, expired invites"
+            );
+        });
+    }
+
+    #[actix_rt::test]
+    async fn test_unused_invites() {
+        let id = STATE.with(|cell| {
+            cell.replace(Default::default());
+            let state = &mut *cell.borrow_mut();
+            let id = create_user(state, pr(1));
+            state.add_invite(pr(1), 100, &[1; 32], 0).unwrap();
+            state.add_invite(pr(1), 200, &[2; 32], 0).unwrap();
+            state.add_invite(pr(1), 300, &[3; 32], DAY).unwrap();
+            assert_eq!(credits(state, id), 400);
+
+            state.remove_expired_invites(14 * DAY - 1);
+            assert_eq!(state.invites.len(), 3);
+
+            // nobody can use an expired invite, even if it wasn't removed yet
+            let code = hex::encode([1; 8]);
+            assert!(!state.valid_invite(&code, 14 * DAY));
+            assert_eq!(
+                state.use_invite(pr(2), "name".into(), &code, 14 * DAY),
+                Err("this invite has expired".into())
+            );
+            assert!(state.principal_to_user(pr(2)).is_none());
+
+            // the inviter gets the credits back
+            state.remove_expired_invites(14 * DAY);
+            assert_eq!(state.invites.len(), 1);
+            assert_eq!(state.invite_details.len(), 1);
+            assert_eq!(credits(state, id), 700);
+            let messages = state.users[&id]
+                .notifications
+                .values()
+                .map(|(notification, _)| serde_json::to_string(notification).unwrap())
+                .collect::<Vec<_>>();
+            assert_eq!(messages.len(), 2);
+            assert!(messages[1].contains("2 of your invites expired"));
+            assert!(messages[1].contains("You got back `300` credits."));
+
+            // only once
+            state.remove_expired_invites(14 * DAY);
+            assert_eq!(credits(state, id), 700);
+            id
+        });
+
+        // the last one is still valid
+        assert_eq!(
+            State::create_user(pr(2), "name".to_string(), Some(hex::encode([3; 8]))).await,
+            Ok(())
+        );
+        read(|state| {
+            assert_eq!(credits(state, id), 700);
+            assert_eq!(state.principal_to_user(pr(2)).unwrap().credits(), 300);
+        });
+    }
+
+    #[test]
+    fn test_weekly_invite_limit() {
+        STATE.with(|cell| {
+            cell.replace(Default::default());
+            let state = &mut *cell.borrow_mut();
+            let id = create_user_with_credits(state, pr(1), 10_000);
+            create_user_with_credits(state, pr(2), 10_000);
+            let error = Err("you can only invite 10 people per week".to_string());
+
+            // invites of older versions don't count, we don't know when they were created
+            for i in 0..20 {
+                state.invites.insert(format!("old{}", i), (id, 50));
+            }
+
+            for i in 0..10 {
+                state.add_invite(pr(1), 50, &[i; 32], 0).unwrap();
+            }
+            assert_eq!(state.add_invite(pr(1), 50, &[10; 32], 0), error);
+            assert_eq!(credits(state, id), 9_500);
+
+            // used invites still count
+            for i in 0..5 {
+                state
+                    .use_invite(
+                        pr(10 + i),
+                        format!("user{}", i),
+                        &hex::encode([i; 8]),
+                        6 * DAY,
+                    )
+                    .unwrap();
+            }
+            assert_eq!(state.add_invite(pr(1), 50, &[10; 32], 6 * DAY), error);
+            // others have their own limit
+            state.add_invite(pr(2), 50, &[11; 32], 6 * DAY).unwrap();
+
+            // after one week only the 5 people who joined on day 6 are left
+            for i in 20..25 {
+                state.add_invite(pr(1), 50, &[i; 32], 7 * DAY).unwrap();
+            }
+            assert_eq!(state.add_invite(pr(1), 50, &[30; 32], 7 * DAY), error);
+            state.add_invite(pr(1), 50, &[30; 32], 13 * DAY).unwrap();
+        })
+    }
+
+    #[test]
+    fn test_linking_of_cold_wallets() {
+        STATE.with(|cell| {
+            cell.replace(Default::default());
+            let state = &mut *cell.borrow_mut();
+            for i in 0..2 {
+                create_user(state, pr(i));
+            }
+            let wallet = pr(100);
+            let not_approved =
+                Err("the owner of the account has to approve this wallet first".to_string());
+
+            // Strangers can't link their wallets.
+            assert_eq!(state.link_cold_wallet(wallet, 0), not_approved);
+            assert_eq!(
+                state.link_cold_wallet(wallet, 7),
+                Err("no user found".into())
+            );
+            assert_eq!(
+                state.expect_cold_wallet(wallet, wallet),
+                Err("no user found".into())
+            );
+            for (principal, error) in [
+                (Principal::anonymous(), "invalid principal"),
+                (pr(0), "this wallet is linked already"),
+                (pr(1), "this wallet is linked already"),
+            ] {
+                assert_eq!(
+                    state.expect_cold_wallet(pr(0), principal),
+                    Err(error.into())
+                );
+            }
+
+            // The approval is only valid for one wallet of one user.
+            state.expect_cold_wallet(pr(0), pr(101)).unwrap();
+            state.expect_cold_wallet(pr(0), wallet).unwrap();
+            assert_eq!(state.link_cold_wallet(pr(101), 0), not_approved);
+            assert_eq!(state.link_cold_wallet(wallet, 1), not_approved);
+            assert!(state.users.values().all(|user| user.cold_wallet.is_none()));
+            assert_eq!(state.principals.len(), 2);
+
+            state.link_cold_wallet(wallet, 0).unwrap();
+            assert_eq!(state.users[&0].cold_wallet, Some(wallet));
+            assert_eq!(
+                state.expect_cold_wallet(pr(0), pr(101)),
+                Err("this user has already a cold wallet".into())
+            );
+            assert_eq!(
+                state.expect_cold_wallet(pr(1), wallet),
+                Err("this wallet is linked already".into())
+            );
+
+            // It's only valid once.
+            state.unlink_cold_wallet(pr(0)).unwrap();
+            assert_eq!(state.link_cold_wallet(wallet, 0), not_approved);
+            assert!(state.expected_cold_wallets.is_empty());
+        })
+    }
+
+    #[test]
+    fn test_probation() {
+        STATE.with(|cell| {
+            cell.replace(Default::default());
+            let state = &mut *cell.borrow_mut();
+            for i in 0..4 {
+                create_user(state, pr(i));
+                insert_balance(state, pr(i), 400_000);
+            }
+            // There is no probation period in tests, so only accounts from the future are too new.
+            state.principal_to_user_mut(pr(3)).unwrap().timestamp = 1;
+            let error =
+                |action: &str| format!("new accounts can't {} during their first 0 days", action);
+            let new_user = state.principal_to_user(pr(3)).unwrap();
+            assert!(new_user.on_probation(0));
+            assert!(!new_user.on_probation(1));
+            assert_eq!(
+                new_user.check_probation(0, "send credits"),
+                Err(error("send credits"))
+            );
+            assert_eq!(new_user.check_probation(1, "send credits"), Ok(()));
+
+            assert_eq!(
+                state.add_invite(pr(3), 50, &[1; 32], 0),
+                Err(error("invite others"))
+            );
+            assert_eq!(state.add_invite(pr(2), 50, &[1; 32], 0), Ok(()));
+
+            // New accounts can receive and approve, but not send tokens.
+            let args = |to, amount| TransferArgs {
+                from_subaccount: None,
+                to: account(to),
+                fee: Some(25),
+                amount,
+                memo: None,
+                created_at_time: None,
+            };
+            token::transfer(state, 0, pr(2), args(pr(3), 100)).unwrap();
+            let result = token::transfer(state, 0, pr(3), args(pr(2), 100));
+            assert!(result
+                .unwrap_err()
+                .to_string()
+                .contains(&error("send tokens")));
+            assert_eq!(state.balances[&account(pr(3))], 400_100);
+
+            // A linked cold wallet had its tokens before, so nothing changes for it.
+            insert_balance(state, pr(9), 1000);
+            state.principal_to_user_mut(pr(3)).unwrap().cold_wallet = Some(pr(9));
+            state.principals.insert(pr(9), 3);
+            token::transfer(state, 0, pr(9), args(pr(2), 200)).unwrap();
+
+            // New accounts neither mint for others nor get newly minted tokens.
+            let donations = |state: &mut State| {
+                for (from, to) in [(0, 1), (0, 3), (3, 1), (3, 2)] {
+                    state
+                        .users
+                        .get_mut(&from)
+                        .unwrap()
+                        .karma_donations
+                        .insert(to, 100);
+                }
+            };
+            donations(state);
+            let minted = state.tokens_to_mint();
+            assert_eq!(minted.keys().copied().collect::<Vec<_>>(), vec![1]);
+            let minted_by_one_user = minted[&1];
+
+            state.principal_to_user_mut(pr(3)).unwrap().timestamp = 0;
+            donations(state);
+            let minted = state.tokens_to_mint();
+            assert_eq!(minted.keys().copied().collect::<Vec<_>>(), vec![1, 2, 3]);
+            assert!(minted[&1] + minted[&2] + minted[&3] > minted_by_one_user);
+        })
     }
 }

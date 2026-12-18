@@ -12,6 +12,7 @@ import {
     tokens,
     hex,
     UserLink,
+    secondsSince,
 } from "./common";
 import * as React from "react";
 import { Content } from "./content";
@@ -23,8 +24,9 @@ const REPO_RELEASE =
     "https://github.com/CrumbEatrNetwork/CrumbEatr/releases/latest";
 const REPO_COMMIT = "https://github.com/CrumbEatrNetwork/CrumbEatr/commit";
 
+// The keys are the names of the payloads in the backend.
 enum ProposalType {
-    IcpTranfer = "ICP TRANSFER",
+    ICPTransfer = "ICP TRANSFER",
     AddRealmController = "ADD REALM CONTROLLER",
     Fund = "FUND",
     Reward = "REWARD",
@@ -153,7 +155,7 @@ export const Proposals = () => {
                         />
                     </div>
                 )}
-                {proposalType == ProposalType.IcpTranfer && (
+                {proposalType == ProposalType.ICPTransfer && (
                     <div className="spaced column_container">
                         <div className="vcentered bottom_half_spaced">
                             RECEIVER
@@ -166,7 +168,8 @@ export const Proposals = () => {
                             />
                         </div>
                         <div className="vcentered bottom_half_spaced">
-                            ICP AMOUNT
+                            ICP AMOUNT (MAX.{" "}
+                            {window.backendCache.config.proposal_max_icp})
                             <input
                                 type="text"
                                 className="left_spaced max_width_col"
@@ -339,6 +342,35 @@ export const Proposals = () => {
     );
 };
 
+const timeLeft = (hours: number) =>
+    hours > 48
+        ? `${Math.ceil(hours / 24)} DAYS`
+        : hours > 1
+          ? `${Math.ceil(hours)} HOURS`
+          : "LESS THAN AN HOUR";
+
+const VotingRules = () => {
+    const {
+        proposal_approval_threshold,
+        proposal_quorum,
+        proposal_voting_period_days,
+        proposal_min_voting_hours,
+    } = window.backendCache.config;
+    return (
+        <div className="small_text bottom_spaced">
+            A proposal is accepted as soon as it has the support of{" "}
+            {proposal_approval_threshold}% of the voting power
+            {proposal_min_voting_hours > 0 &&
+                `, but not within the first ${proposal_min_voting_hours} hours`}
+            . After {proposal_voting_period_days} days,{" "}
+            {proposal_approval_threshold}% of all votes are enough if they
+            represent at least {proposal_quorum}% of the voting power. It's
+            rejected as soon as {100 - proposal_approval_threshold}% of the
+            voting power is against it.
+        </div>
+    );
+};
+
 export const ProposalView = ({
     id,
     postId,
@@ -352,7 +384,9 @@ export const ProposalView = ({
 
     const loadState = async () => {
         const result = await window.api.query<any>("proposal", id);
-        if ("Err" in result) {
+        // The history of proposals was lost once, so the number in an old post
+        // can belong to a newer proposal.
+        if ("Err" in result || result.Ok.post_id != postId) {
             setStatus(-1);
             return;
         }
@@ -438,13 +472,9 @@ export const ProposalView = ({
         "Release" in proposal.payload ? proposal.payload.Release.commit : null;
     const hash =
         "Release" in proposal.payload ? proposal.payload.Release.hash : null;
-    const dailyDrop = proposal.voting_power / 100;
-    const t = window.backendCache.config.proposal_approval_threshold;
-    const days = Math.ceil(
-        (proposal.voting_power -
-            (adopted > rejected ? adopted / t : rejected / (100 - t)) * 100) /
-            dailyDrop,
-    );
+    const hoursLeft =
+        window.backendCache.config.proposal_voting_period_days * 24 -
+        secondsSince(proposal.timestamp) / 3600;
     const propStatus = proposal.status.toUpperCase();
     return (
         <div
@@ -574,10 +604,20 @@ export const ProposalView = ({
                 EFFECTIVE VOTING POWER:{" "}
                 <code>{token(proposal.voting_power)}</code>
             </div>
-            {open && !isNaN(days) && (
-                <div className="bottom_spaced">
-                    EXECUTION DEADLINE: <strong>{days} DAYS</strong>
-                </div>
+            {open && (
+                <>
+                    <div className="bottom_half_spaced">
+                        {hoursLeft > 0 ? (
+                            <>
+                                VOTING ENDS IN:{" "}
+                                <strong>{timeLeft(hoursLeft)}</strong>
+                            </>
+                        ) : (
+                            <strong>THE VOTING HAS ENDED</strong>
+                        )}
+                    </div>
+                    <VotingRules />
+                </>
             )}
             <div className="bottom_spaced">
                 <div className="bottom_half_spaced">
@@ -621,7 +661,7 @@ export const ProposalView = ({
                         )}
                 </div>
             </div>
-            {window.user && open && !voted && (
+            {window.user && open && !voted && hoursLeft > 0 && (
                 <>
                     <div className="row_container">
                         <ButtonWithLoading

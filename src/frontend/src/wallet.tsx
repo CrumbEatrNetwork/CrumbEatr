@@ -10,6 +10,7 @@ import {
     bigScreen,
     USD_PER_XDR,
     ICP_LEDGER_ID,
+    icpAccount,
     icrcTransfer,
     parseNumber,
     tokens,
@@ -22,6 +23,7 @@ import { LoginMasks, logout, SeedPhraseForm } from "./logins";
 import { Ed25519KeyIdentity } from "@dfinity/identity";
 import { Principal } from "@dfinity/principal";
 import { CANISTER_ID, MAINNET_MODE } from "./env";
+import { User } from "./types";
 
 type Invoice = { paid: boolean; e8s: BigInt; account: number[] };
 
@@ -226,6 +228,17 @@ export const Welcome = () => {
     );
 };
 
+// The data of a user comes from a single server which could be malicious and show a different address.
+// People send their ICP and tokens to these addresses, so we derive them from the login instead.
+// They always have to be the same, hence we don't show any address if they aren't.
+const ownAddresses = (user: User) => {
+    const principal = window.principalId;
+    const account = icpAccount(Principal.fromText(principal));
+    return user.principal == principal && user.account == account
+        ? { principal, account }
+        : null;
+};
+
 const shortenAccount = (account: string) =>
     `${account.slice(0, 6)}..${account.substr(account.length - 6)}`;
 
@@ -242,6 +255,16 @@ export const Wallet = () => {
     let { token_symbol, token_decimals, transaction_fee } =
         window.backendCache.config;
 
+    const addresses = ownAddresses(user);
+    if (!addresses)
+        return (
+            <div className="banner vertically_spaced">
+                We received a wrong address for your account, so it's not safe
+                to send or receive anything right now. Please reload the page.
+                If you still see this message, log out and log in again.
+            </div>
+        );
+
     return (
         <>
             <hr />
@@ -256,7 +279,7 @@ export const Wallet = () => {
                     <div className="max_width_col">Principal</div>
                     <code>
                         <CopyToClipboard
-                            value={user.principal}
+                            value={addresses.principal}
                             displayMap={(val) =>
                                 bigScreen() ? val : val.split("-")[0]
                             }
@@ -267,7 +290,7 @@ export const Wallet = () => {
                     <div className="max_width_col">ICP Account</div>
                     <code>
                         <CopyToClipboard
-                            value={user.account}
+                            value={addresses.account}
                             displayMap={(val) => (
                                 <a
                                     href={`https://dashboard.internetcomputer.org/account/${val}`}
@@ -331,7 +354,13 @@ export const Wallet = () => {
                                     );
                                 if ("Err" in response) {
                                     console.error(response);
-                                    alert("Transfer failed");
+                                    // The ledger returns objects. A text means that we don't know
+                                    // the result, so nobody should just repeat the transfer.
+                                    alert(
+                                        typeof response.Err == "string"
+                                            ? `Error: ${response.Err}`
+                                            : "Transfer failed",
+                                    );
                                 }
                                 await window.reloadUser();
                                 setUser(window.user);
@@ -424,6 +453,10 @@ export const Wallet = () => {
                             userSubaccount,
                             amount,
                         );
+                        if (typeof response.Err == "string") {
+                            alert(`Error: ${response.Err}`);
+                            return;
+                        }
                         if ("Err" in response) {
                             alert(
                                 `Couldn't transfer ICP for minting. Make sure you have at least ${tokens(
@@ -460,11 +493,21 @@ export const Wallet = () => {
                         classNameArg="fat"
                         onClick={async () => {
                             const actor = await getActor();
-                            const response = await actor.link_cold_wallet(
-                                window.user.id,
-                            );
-                            if (response && "Err" in response) {
-                                alert(`Error: ${response.Err}`);
+                            // Both sides have to agree: first this account, then the wallet.
+                            let response: any =
+                                await window.api.expect_cold_wallet(
+                                    Principal.fromText(
+                                        window.ic.plug.principalId,
+                                    ),
+                                );
+                            if (response && "Ok" in response)
+                                response = await actor.link_cold_wallet(
+                                    window.user.id,
+                                );
+                            if (!response || "Err" in response) {
+                                alert(
+                                    `Error: ${response?.Err || "couldn't link the wallet"}`,
+                                );
                                 return;
                             }
                             await window.reloadUser();
@@ -508,9 +551,7 @@ export const Wallet = () => {
                             transaction_fee,
                         );
                         if (typeof response == "string")
-                            alert(
-                                `Transfer failed. One reason might be that you voted on a proposal that is still open.`,
-                            );
+                            alert(`Transfer failed: ${response}`);
                         await window.reloadUser();
                         setUser(window.user);
                     }}
@@ -564,7 +605,7 @@ const getActor = async () => {
             IDL.Service({
                 link_cold_wallet: IDL.Func(
                     [IDL.Nat64],
-                    [IDL.Variant({ Ok: IDL.Null, Err: IDL.Null })],
+                    [IDL.Variant({ Ok: IDL.Null, Err: IDL.Text })],
                     [],
                 ),
             }),

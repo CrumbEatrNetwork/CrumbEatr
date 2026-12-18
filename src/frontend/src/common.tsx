@@ -15,6 +15,8 @@ import { MAINNET_MODE } from "./env";
 import { Post, PostId, Report, User, UserFilter, UserId } from "./types";
 import { createRoot } from "react-dom/client";
 import { Principal } from "@dfinity/principal";
+import { getCrc32 } from "@dfinity/principal/lib/esm/utils/getCrc";
+import { sha224 } from "@dfinity/principal/lib/esm/utils/sha224";
 import { IcrcAccount } from "@dfinity/ledger-icrc";
 import { Content } from "./content";
 
@@ -48,10 +50,71 @@ export const RealmList = ({
     </div>
 );
 
-export const hex = (arr: number[]) =>
+export const hex = (arr: ArrayLike<number>) =>
     Array.from(arr, (byte) =>
         ("0" + (byte & 0xff).toString(16)).slice(-2),
     ).join("");
+
+// Shows an error message if a call failed.
+export const failed = (result: any): boolean => {
+    if (result && !("Err" in result)) return false;
+    alert(`Error: ${result?.Err || "the result is missing"}`);
+    return true;
+};
+
+// Returns the URLs of all images in the markdown text that are not stored by us. This has to be
+// exactly the same algorithm as `external_images` in the backend, because it determines the costs of
+// a post. Hence we only show images returned by this function.
+export const externalImages = (body: string): string[] => {
+    const whitespace = " \t\n\r";
+    const urls = new Set<string>();
+    let pos = 0;
+    while ((pos = body.indexOf("![", pos)) >= 0) {
+        pos = body.indexOf("](", pos + 2);
+        if (pos < 0) break;
+        pos += 2;
+        while (pos < body.length && whitespace.includes(body[pos])) pos++;
+        const bracketed = body[pos] == "<";
+        if (bracketed) pos++;
+        const start = pos;
+        for (let depth = 0; pos < body.length; pos++) {
+            const char = body[pos];
+            if (bracketed) {
+                if (char == ">" || char == "\n") break;
+            } else {
+                if (whitespace.includes(char)) break;
+                if (char == ")" && depth == 0) break;
+                if (char == "(") depth++;
+                if (char == ")") depth--;
+            }
+        }
+        const url = body.slice(start, pos);
+        if (url.match(/^https?:\/\//i)) urls.add(url);
+    }
+    return Array.from(urls);
+};
+
+// Images from this host are free, see `paid_images` in the backend.
+const freeImageHost = /^([a-z0-9.-]*\.)?tenor\.com$/i;
+
+export const paidImages = (urls: string[]) =>
+    urls.filter(
+        (url) => !url.split("://")[1].split("/")[0].match(freeImageHost),
+    );
+
+/// Returns the address of the main ICP account of a principal.
+export const icpAccount = (principal: Principal) => {
+    const hash = sha224(
+        new Uint8Array([
+            ...new TextEncoder().encode("\x0Aaccount-id"),
+            ...principal.toUint8Array(),
+            // the default subaccount
+            ...new Uint8Array(32),
+        ]).buffer,
+    );
+    const checksum = getCrc32(hash.slice().buffer);
+    return checksum.toString(16).padStart(8, "0") + hex(hash);
+};
 
 export const MoreButton = ({ callback }: { callback: () => Promise<any> }) => (
     <div style={{ display: "flex", justifyContent: "center" }}>
@@ -324,8 +387,11 @@ export const ButtonWithLoading = ({
             onClick={async (e) => {
                 e.preventDefault();
                 setLoading(true);
-                await onClick();
-                setLoading(false);
+                try {
+                    await onClick();
+                } finally {
+                    setLoading(false);
+                }
             }}
         >
             {loading ? <Loading spaced={false} /> : label}
@@ -842,7 +908,7 @@ export const ReportBanner = ({
                 This {domain == "post" ? "post" : "user"} was REPORTED. Please
                 confirm the deletion or reject the report.
             </strong>
-            <Content value={report.reason} post={false} />
+            <Content value={report.reason} linksOnly={true} />
             {!tookAction && (
                 <div
                     className="row_container"
@@ -1011,27 +1077,33 @@ export const noiseControlBanner = (
     ) : null;
 };
 
+export const secondsSince = (timestamp: BigInt) =>
+    (Number(new Date()) - Number(timestamp) / 1000000) / 1000;
+
 const daysOld = (timestamp: bigint, days: number) =>
     (Number(new Date()) - Number(timestamp) / 1000000) / DAY < days;
 
-const pending_or_recently_confirmed = (report: Report | undefined) =>
+const recentlyConfirmed = (report: Report | undefined) =>
     report &&
-    (!report.closed ||
-        (report.confirmed_by.length > report.rejected_by.length &&
-            daysOld(
-                report.timestamp,
-                window.backendCache.config.user_report_validity_days,
-            )));
-
-const controversialUser = (profile: User) =>
-    profile.rewards < 0 ||
-    pending_or_recently_confirmed(profile.report) ||
-    Object.values(profile.post_reports).some((timestamp) =>
-        daysOld(
-            timestamp,
-            window.backendCache.config.user_report_validity_days,
-        ),
+    report.closed &&
+    report.confirmed_by.length > report.rejected_by.length &&
+    daysOld(
+        report.timestamp,
+        window.backendCache.config.user_report_validity_days,
     );
+
+// Follows the rules of `User::controversial` in the backend.
+const controversialUser = ({ id, rewards, report, post_reports }: User) =>
+    id != 0 &&
+    id != 2 &&
+    (rewards < 0 ||
+        recentlyConfirmed(report) ||
+        Object.values(post_reports).some((timestamp) =>
+            daysOld(
+                timestamp,
+                window.backendCache.config.user_report_validity_days,
+            ),
+        ));
 
 const checkUserFilterMatch = (
     filter: UserFilter,
@@ -1045,7 +1117,7 @@ const checkUserFilterMatch = (
         return "account age is too low";
     }
     if (safe && controversialUser(user)) {
-        return `negative rewards or a report is pending or was confirmed in the last ${user_report_validity_days} days`;
+        return `negative rewards or a report that was confirmed in the last ${user_report_validity_days} days`;
     }
     if (balance * tokenBase() > user.balance + user.cold_balance) {
         return "token balance too low";

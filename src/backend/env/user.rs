@@ -35,11 +35,22 @@ pub enum Notification {
 }
 
 // This struct will hold user's new post until it's saved.
+#[derive(Default)]
 pub struct Draft {
     pub body: String,
     pub realm: Option<String>,
     pub extension: Option<Blob>,
     pub blobs: Vec<(String, Blob)>,
+    pub timestamp: Time,
+}
+
+impl Draft {
+    pub const MAX_BLOBS: usize = 30;
+
+    /// Returns the size of all images.
+    pub fn size(&self) -> usize {
+        self.blobs.iter().map(|(_, blob)| blob.len()).sum()
+    }
 }
 
 #[derive(Default, PartialEq, Serialize, Deserialize)]
@@ -98,6 +109,7 @@ pub struct User {
     pub active_weeks: u32,
     pub principal: Principal,
     pub report: Option<Report>,
+    /// Posts with confirmed reports and the time of the decision.
     pub post_reports: BTreeMap<PostId, Time>,
     pub blacklist: BTreeSet<UserId>,
     pub treasury_e8s: u64,
@@ -120,9 +132,60 @@ pub struct User {
     /// would otherwise panic on post_upgrade deserialization.
     #[serde(default)]
     pub avatar: Option<(String, u64, usize)>,
+    /// The number of bytes that the user has sent on the given day without paying for them.
+    #[serde(skip)]
+    unpaid_uploads: (u64, usize),
+    /// The last time when other users were notified that this user follows them.
+    #[serde(skip)]
+    follow_notifications: BTreeMap<UserId, Time>,
 }
 
+/// We pay cycles for every received byte, but users only pay for successful posts. This is how many
+/// bytes everyone can send us for free per day.
+const MAX_UNPAID_UPLOADS_PER_DAY: usize = 64 * 1024 * 1024;
+
 impl User {
+    /// Returns the number of bytes uploaded today without paying for them.
+    fn unpaid_uploads(&self) -> usize {
+        let (day, bytes) = self.unpaid_uploads;
+        if day == time() / DAY {
+            bytes
+        } else {
+            0
+        }
+    }
+
+    /// Everyone is notified only once per week about the same new follower.
+    pub fn can_notify_followee(&mut self, followee: UserId, now: Time) -> bool {
+        self.follow_notifications
+            .retain(|_, timestamp| *timestamp + WEEK > now);
+        let sent_within_last_hour = self
+            .follow_notifications
+            .values()
+            .filter(|timestamp| **timestamp + HOUR > now)
+            .count();
+        if sent_within_last_hour >= MAX_FOLLOW_NOTIFICATIONS_PER_HOUR
+            || self.follow_notifications.contains_key(&followee)
+        {
+            return false;
+        }
+        self.follow_notifications.insert(followee, now);
+        true
+    }
+
+    pub fn can_upload(&self, bytes: usize) -> bool {
+        self.unpaid_uploads().saturating_add(bytes) <= MAX_UNPAID_UPLOADS_PER_DAY
+    }
+
+    pub fn change_unpaid_uploads(&mut self, received: usize, paid: usize) {
+        self.unpaid_uploads = (
+            time() / DAY,
+            self.unpaid_uploads()
+                .saturating_add(received)
+                .saturating_sub(paid),
+        );
+    }
+
     pub fn accepts(&self, user_id: UserId, filter: &UserFilter) -> bool {
         !self.blacklist.contains(&user_id)
             && !self.filters.users.contains(&user_id)
@@ -139,21 +202,46 @@ impl User {
         }
     }
 
+    /// Controversial users don't participate in minting and revenue distributions and can't
+    /// downvote.
     pub fn controversial(&self) -> bool {
         // Users 0 and 2 are immune to controversial status
+        self.id != 0 && self.id != 2 && self.rewards < 0 || self.frozen()
+    }
+
+    /// Returns `true` if arbiters recently confirmed a report of the user or of one of their posts.
+    ///
+    /// Frozen users can't move their tokens and lose their roles, so this must never depend on
+    /// anything a single user can cause. Open reports or negative rewards are not enough.
+    pub fn frozen(&self) -> bool {
+        // Users 0 and 2 are immune
         if self.id == 0 || self.id == 2 {
             return false;
         }
-        self.rewards < 0
-            || self
-                .post_reports
-                .values()
-                .any(|timestamp| timestamp + CONFIG.user_report_validity_days * DAY >= time())
+        self.post_reports
+            .values()
+            .any(|timestamp| timestamp + CONFIG.user_report_validity_days * DAY >= time())
             || self
                 .report
                 .as_ref()
-                .map(|report| report.pending_or_recently_confirmed())
+                .map(|report| report.recently_confirmed())
                 .unwrap_or_default()
+    }
+
+    /// Without this period, the same credits and tokens could be passed on from one new account to
+    /// the next one over and over again.
+    pub fn on_probation(&self, now: Time) -> bool {
+        now < self.timestamp + CONFIG.probation_days * DAY
+    }
+
+    pub fn check_probation(&self, now: Time, action: &str) -> Result<(), String> {
+        if self.on_probation(now) {
+            return Err(format!(
+                "new accounts can't {} during their first {} days",
+                action, CONFIG.probation_days
+            ));
+        }
+        Ok(())
     }
 
     pub fn new(principal: Principal, id: UserId, timestamp: u64, name: String) -> Self {
@@ -199,6 +287,8 @@ impl User {
             controlled_realms: Default::default(),
             mention_cost: 0,
             avatar: None,
+            unpaid_uploads: Default::default(),
+            follow_notifications: Default::default(),
         }
     }
 
@@ -400,9 +490,10 @@ impl User {
     }
 
     pub fn notify_with_params<T: AsRef<str>>(&mut self, message: T, predicate: Option<Predicate>) {
+        let message = shorten(message.as_ref(), MAX_LOG_LENGTH);
         self.insert_notifications(match predicate {
-            None => Notification::Generic(message.as_ref().into()),
-            Some(predicate) => Notification::Conditional(message.as_ref().into(), predicate),
+            None => Notification::Generic(message),
+            Some(predicate) => Notification::Conditional(message, predicate),
         });
     }
 
@@ -411,7 +502,8 @@ impl User {
     }
 
     pub fn notify_about_post<T: AsRef<str>>(&mut self, message: T, post_id: PostId) {
-        self.insert_notifications(Notification::NewPost(message.as_ref().into(), post_id));
+        let message = shorten(message.as_ref(), MAX_LOG_LENGTH);
+        self.insert_notifications(Notification::NewPost(message, post_id));
     }
 
     pub fn notify_about_watched_post(&mut self, post_id: PostId, comment: PostId, parent: PostId) {
@@ -486,7 +578,8 @@ impl User {
     }
 
     fn add_accounting_log(&mut self, time: Time, level: String, amount: i64, log: String) {
-        self.accounting.push_front((time, level, amount, log));
+        self.accounting
+            .push_front((time, level, amount, shorten(&log, MAX_LOG_LENGTH)));
         while self.accounting.len() > 300 {
             self.accounting.pop_back();
         }
@@ -496,12 +589,9 @@ impl User {
         self.rewards
     }
 
-    pub fn take_positive_rewards(&mut self) -> i64 {
-        if self.rewards > 0 {
-            std::mem::take(&mut self.rewards)
-        } else {
-            0
-        }
+    /// Removes rewards that were paid out. The balance could have changed since the payout started.
+    pub fn take_paid_rewards(&mut self, amount: Credits) {
+        self.rewards = self.rewards.saturating_sub(amount as i64);
     }
 
     pub fn credits(&self) -> Credits {
@@ -652,7 +742,7 @@ impl User {
         user_shares: u64,
         boostraping_mode: bool,
     ) -> Box<dyn Iterator<Item = (UserId, Token)> + '_> {
-        if self.controversial() {
+        if self.controversial() || self.on_probation(time()) {
             return Box::new(std::iter::empty());
         }
         let ratio = state.minting_ratio();
@@ -695,7 +785,7 @@ impl User {
                 state
                     .users
                     .get(user_id)
-                    .map(|user| !user.controversial())
+                    .map(|user| !user.controversial() && !user.on_probation(time()))
                     .unwrap_or_default()
             })
             .map(|(user_id, karma_donated)| {
@@ -737,7 +827,10 @@ mod tests {
         match &mut value {
             serde_cbor::Value::Map(map) => {
                 let removed = map.remove(&serde_cbor::Value::Text("avatar".into()));
-                assert!(removed.is_some(), "avatar key should be present before removal");
+                assert!(
+                    removed.is_some(),
+                    "avatar key should be present before removal"
+                );
             }
             _ => panic!("user did not serialize as a cbor map"),
         }

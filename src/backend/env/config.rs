@@ -42,6 +42,14 @@ pub struct Config {
     pub user_report_validity_days: u64,
 
     pub proposal_approval_threshold: u16,
+    // Proposals need the votes of this percentage of the voting power to be adopted at the end of
+    // the voting period.
+    pub proposal_quorum: u16,
+    pub proposal_voting_period_days: u64,
+    // No proposal gets executed earlier.
+    pub proposal_min_voting_hours: u64,
+    // The maximum amount of ICP that can be transferred by one proposal.
+    pub proposal_max_icp: u64,
     pub proposal_controversy_threashold: u16,
     pub proposal_rejection_penalty: Credits,
 
@@ -121,6 +129,12 @@ pub struct Config {
     pub max_avatar_size_bytes: usize,
 
     pub min_credits_for_inviting: Credits,
+    pub max_invites_per_week: usize,
+    pub invite_expiration_days: u64,
+
+    // New accounts can't send credits or tokens, can't invite others and are not considered for
+    // minting.
+    pub probation_days: u64,
 
     pub online_activity_minutes: u64,
 
@@ -220,6 +234,15 @@ pub const CONFIG: &Config = &Config {
     #[cfg(not(feature = "dev"))]
     proposal_approval_threshold: 66,
     proposal_controversy_threashold: 10,
+    proposal_quorum: 40,
+    proposal_voting_period_days: 7,
+    #[cfg(not(any(feature = "dev", feature = "staging")))]
+    proposal_min_voting_hours: 48,
+    #[cfg(feature = "staging")]
+    proposal_min_voting_hours: 1,
+    #[cfg(feature = "dev")]
+    proposal_min_voting_hours: 0,
+    proposal_max_icp: 50,
 
     #[cfg(not(feature = "staging"))]
     proposal_rejection_penalty: 500,
@@ -273,6 +296,15 @@ pub const CONFIG: &Config = &Config {
     reporting_penalty_misbehaviour: 1000,
 
     min_credits_for_inviting: 50,
+    max_invites_per_week: 10,
+    invite_expiration_days: 14,
+
+    #[cfg(not(any(test, feature = "dev", feature = "staging")))]
+    probation_days: 14,
+    #[cfg(feature = "staging")]
+    probation_days: 1,
+    #[cfg(any(test, feature = "dev"))]
+    probation_days: 0,
 
     post_cost: 2,
     blob_cost: 20,
@@ -294,7 +326,7 @@ pub const CONFIG: &Config = &Config {
 
     inactivity_penalty: 45,
     inactivity_duration_weeks: 26,
-    voting_power_activity_weeks: 2,
+    voting_power_activity_weeks: 4,
 
     arbiter_percentage: 3,
     #[cfg(feature = "staging")]

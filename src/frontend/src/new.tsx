@@ -1,6 +1,7 @@
 import * as React from "react";
 import { Form } from "./form";
 import {
+    failed,
     getPatch,
     loadPosts,
     currentRealm,
@@ -47,10 +48,7 @@ export const PostSubmissionForm = ({
                 patch,
                 optionalRealm,
             );
-            if ("Err" in response) {
-                alert(`Error: ${response.Err}`);
-                return false;
-            }
+            if (failed(response)) return false;
             postId = post.id;
         } else {
             const postSize =
@@ -59,19 +57,22 @@ export const PostSubmissionForm = ({
             let result: any;
             // If the post has too many blobs, upload them separately.
             if (postSize > MAX_POST_SIZE_BYTES) {
-                await window.api.add_post_data(
+                result = await window.api.add_post_data(
                     text,
                     optionalRealm,
                     encodeExtension(extension),
                 );
-                let results = await Promise.all(
+                if (failed(result)) return false;
+                const results: any[] = await Promise.all(
                     blobs.map(([id, blob]) =>
                         window.api.add_post_blob(id, blob),
                     ),
                 );
-                let error: any = results.find((result: any) => "Err" in result);
-                if (error) {
-                    alert(`Error: ${error.Err}`);
+                const error = results.findIndex(
+                    (result) => !result || "Err" in result,
+                );
+                if (error >= 0) {
+                    failed(results[error]);
                     return false;
                 }
                 result = await window.api.commit_post();
@@ -84,10 +85,7 @@ export const PostSubmissionForm = ({
                     encodeExtension(extension),
                 );
             }
-            if ("Err" in result) {
-                alert(`Error: ${result.Err}`);
-                return false;
-            }
+            if (failed(result)) return false;
             // this is the rare case when a blob triggers the creation of a new bucket
             if (window.backendCache.stats.buckets.length == 0) {
                 await window.reloadCache();

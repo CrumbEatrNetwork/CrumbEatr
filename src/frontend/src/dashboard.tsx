@@ -270,6 +270,7 @@ export const Dashboard = ({}) => {
                 {logSelector}
                 <hr />
                 <Content
+                    linksOnly={true}
                     classNameArg="logs"
                     value={logs
                         .filter(

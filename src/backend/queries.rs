@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use crate::env::{token::Token, token::TransactionKind, user::UserFilter};
 
 use super::*;
+use access::query_only;
 use candid::Principal;
 use env::{
     config::CONFIG,
@@ -21,12 +22,14 @@ use serde_bytes::ByteBuf;
 
 #[export_name = "canister_query check_invite"]
 fn check_invite() {
+    query_only();
     let code: String = parse(&arg_data_raw());
-    read(|state| reply(state.invites.contains_key(&code)))
+    read(|state| reply(state.valid_invite(&code, time())))
 }
 
 #[export_name = "canister_query donors"]
 fn donors() {
+    query_only();
     read(|state| {
         let boostraping_mode =
             state.balances.values().sum::<Token>() < CONFIG.boostrapping_threshold_tokens;
@@ -50,15 +53,9 @@ fn donors() {
     });
 }
 
-#[export_name = "canister_query migration_pending"]
-fn migration_pending() {
-    read(|state| {
-        reply(state.principal_change_requests.contains_key(&caller()));
-    });
-}
-
 #[export_name = "canister_query distribution"]
 fn distribution() {
+    query_only();
     read(|state| {
         reply(&state.distribution_reports);
     });
@@ -66,6 +63,7 @@ fn distribution() {
 
 #[export_name = "canister_query balances"]
 fn balances() {
+    query_only();
     read(|state| {
         reply(
             state
@@ -88,17 +86,20 @@ fn balances() {
 
 #[export_name = "canister_query tokens_to_mint"]
 fn tokens_to_mint() {
+    query_only();
     read(|state| reply(state.tokens_to_mint().into_iter().collect::<Vec<_>>()))
 }
 
 #[export_name = "canister_query transaction"]
 fn transaction() {
+    query_only();
     let id: usize = parse(&arg_data_raw());
     read(|state| reply(state.ledger.get(id).ok_or("not found")));
 }
 
 #[export_name = "canister_query transactions"]
 fn transactions() {
+    query_only();
     let (page, principal, subaccount): (usize, String, String) = parse(&arg_data_raw());
     read(|state| {
         let iter = state.ledger.iter().enumerate();
@@ -143,6 +144,7 @@ fn transactions() {
 
 #[export_name = "canister_query proposal"]
 fn proposal() {
+    query_only();
     read(|state| {
         let id: u32 = parse(&arg_data_raw());
         reply(
@@ -157,6 +159,7 @@ fn proposal() {
 
 #[export_name = "canister_query proposals"]
 fn proposals() {
+    query_only();
     let page_size = 10;
     let page: usize = parse(&arg_data_raw());
     read(|state| {
@@ -220,6 +223,7 @@ fn sorted_realms(
 
 #[export_name = "canister_query realms_data"]
 fn realms_data() {
+    query_only();
     read(|state| {
         let user_id = state.principal_to_user(caller()).map(|user| user.id);
         reply(
@@ -244,6 +248,7 @@ fn realms_data() {
 
 #[export_name = "canister_query realms"]
 fn realms() {
+    query_only();
     let realm_ids: Vec<String> = parse(&arg_data_raw());
     mutate(|state| {
         reply(
@@ -263,6 +268,7 @@ fn realms() {
 
 #[export_name = "canister_query all_realms"]
 fn all_realms() {
+    query_only();
     let page_size = 20;
     read(|state| {
         let (order, page): (String, usize) = parse(&arg_data_raw());
@@ -277,6 +283,7 @@ fn all_realms() {
 
 #[export_name = "canister_query user_posts"]
 fn user_posts() {
+    query_only();
     let (handle, page, offset): (String, usize, PostId) = parse(&arg_data_raw());
     read(|state| {
         let caller_user = state.principal_to_user(caller());
@@ -295,6 +302,7 @@ fn user_posts() {
 
 #[export_name = "canister_query rewarded_posts"]
 fn rewarded_posts() {
+    query_only();
     let (handle, page, offset): (String, usize, PostId) = parse(&arg_data_raw());
     read(|state| {
         let caller_user = state.principal_to_user(caller());
@@ -314,6 +322,7 @@ fn rewarded_posts() {
 
 #[export_name = "canister_query user_tags"]
 fn user_tags() {
+    query_only();
     let (handle, page, offset): (String, usize, PostId) = parse(&arg_data_raw());
     let tag = format!("@{}", handle);
     read(|state| {
@@ -332,6 +341,7 @@ fn user_tags() {
 
 #[export_name = "canister_query user"]
 fn user() {
+    query_only();
     let input: Vec<String> = parse(&arg_data_raw());
     let own_profile_fetch = input.is_empty();
     mutate(|state| {
@@ -355,17 +365,20 @@ fn user() {
 
 #[export_name = "canister_query tags_cost"]
 fn tags_cost() {
+    query_only();
     let tags: Vec<String> = parse(&arg_data_raw());
     read(|state| reply(state.tags_cost(Box::new(tags.iter()))))
 }
 
 #[export_name = "canister_query invites"]
 fn invites() {
+    query_only();
     read(|state| reply(state.invites(caller())));
 }
 
 #[export_name = "canister_query posts"]
 fn posts() {
+    query_only();
     let ids: Vec<PostId> = parse(&arg_data_raw());
     read(|state| {
         let user = state.principal_to_user(caller());
@@ -380,6 +393,7 @@ fn posts() {
 
 #[export_name = "canister_query journal"]
 fn journal() {
+    query_only();
     let (handle, page, offset): (String, usize, PostId) = parse(&arg_data_raw());
     read(|state| {
         let caller_user = state.principal_to_user(caller());
@@ -402,6 +416,7 @@ fn journal() {
 
 #[export_name = "canister_query hot_realm_posts"]
 fn hot_realm_posts() {
+    query_only();
     let (realm, page, offset): (String, usize, PostId) = parse(&arg_data_raw());
     read(|state| {
         let user = state.principal_to_user(caller());
@@ -440,6 +455,7 @@ fn blacklist_filter(user: Option<&User>, post: &Post) -> bool {
 
 #[export_name = "canister_query hot_posts"]
 fn hot_posts() {
+    query_only();
     let (realm, page, offset): (String, usize, PostId) = parse(&arg_data_raw());
     read(|state| {
         let user = state.principal_to_user(caller());
@@ -454,6 +470,7 @@ fn hot_posts() {
 
 #[export_name = "canister_query realms_posts"]
 fn realms_posts() {
+    query_only();
     let (page, offset): (usize, PostId) = parse(&arg_data_raw());
     read(|state| {
         let user = state.principal_to_user(caller());
@@ -468,6 +485,7 @@ fn realms_posts() {
 
 #[export_name = "canister_query last_posts"]
 fn last_posts() {
+    query_only();
     let (realm, page, offset, filtered): (String, usize, PostId, bool) = parse(&arg_data_raw());
     read(|state| {
         let user = state.principal_to_user(caller());
@@ -485,6 +503,7 @@ fn last_posts() {
 
 #[export_name = "canister_query posts_by_tags"]
 fn posts_by_tags() {
+    query_only();
     let (realm, tags, users, page, offset): (String, Vec<String>, Vec<UserId>, usize, PostId) =
         parse(&arg_data_raw());
     read(|state| {
@@ -500,6 +519,7 @@ fn posts_by_tags() {
 
 #[export_name = "canister_query personal_feed"]
 fn personal_feed() {
+    query_only();
     let (page, offset): (usize, PostId) = parse(&arg_data_raw());
     read(|state| {
         reply(match state.principal_to_user(caller()) {
@@ -511,6 +531,7 @@ fn personal_feed() {
 
 #[export_name = "canister_query thread"]
 fn thread() {
+    query_only();
     let id: PostId = parse(&arg_data_raw());
     read(|state| {
         let user = state.principal_to_user(caller());
@@ -526,18 +547,21 @@ fn thread() {
 
 #[export_name = "canister_query validate_username"]
 fn validate_username() {
+    query_only();
     let name: String = parse(&arg_data_raw());
     read(|state| reply(state.validate_username(&name)));
 }
 
 #[export_name = "canister_query recent_tags"]
 fn recent_tags() {
+    query_only();
     let (realm, n): (String, u64) = parse(&arg_data_raw());
     read(|state| reply(state.recent_tags(optional(realm), n)));
 }
 
 #[export_name = "canister_query users"]
 fn users() {
+    query_only();
     read(|state| {
         reply(
             state
@@ -551,27 +575,32 @@ fn users() {
 
 #[export_name = "canister_query get_dev_nomination"]
 fn get_dev_nomination() {
+    query_only();
     let user_id: UserId = parse(&arg_data_raw());
     read(|state| reply(state.dev_nominations.get(&user_id)))
 }
 
 #[export_name = "canister_query config"]
 fn config() {
+    query_only();
     reply(CONFIG);
 }
 
 #[export_name = "canister_query logs"]
 fn logs() {
+    query_only();
     read(|state| reply(state.logs().collect::<Vec<_>>()));
 }
 
 #[export_name = "canister_query recovery_state"]
 fn recovery_state() {
+    query_only();
     read(|state| reply(state.recovery_state()));
 }
 
 #[export_name = "canister_query stats"]
 fn stats() {
+    query_only();
     read(|state| {
         // Ensure stats are safe to call even during initialization
         let current_time = api::time();
@@ -581,6 +610,7 @@ fn stats() {
 
 #[export_name = "canister_query search"]
 fn search() {
+    query_only();
     let query: String = parse(&arg_data_raw());
     read(|state| {
         let results = env::search::search(state, query);
@@ -600,12 +630,14 @@ fn search() {
 
 #[export_name = "canister_query realm_search"]
 fn realm_search() {
+    query_only();
     let query: String = parse(&arg_data_raw());
     read(|state| reply(env::search::realm_search(state, query)));
 }
 
 #[query]
 fn stable_mem_read(page: u64) -> Vec<(u64, Blob)> {
+    query_only();
     let caller = ic_cdk::caller();
     if !ic_cdk::api::is_controller(&caller) {
         ic_cdk::trap("only controllers can read stable memory");

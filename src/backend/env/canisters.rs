@@ -13,55 +13,123 @@ use ic_cdk::{
     api::{
         call::call_with_payment,
         call::{call, call_raw},
+        management_canister::main::raw_rand,
     },
     notify,
 };
 use serde::Deserialize;
-use std::cell::RefCell;
-use std::collections::HashMap;
+use sha2::{Digest, Sha256};
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
+use std::convert::TryInto;
 
 const CYCLES_FOR_NEW_CANISTER: u64 = 1_000_000_000_000;
+
+/// The time after which an installation counts as failed if the old version is still running.
+const INSTALLATION_TIMEOUT: u64 = 5 * MINUTE;
+
+/// The number of failed installations after which we stop trying to install a release.
+const MAX_FAILED_INSTALLATIONS: u32 = 3;
 
 /// ALPS canister - receives mint notifications to trigger offsetting burns
 pub const ALPS_CANISTER_ID: &str = "jors4-eqaaa-aaaaj-qojiq-cai";
 
 thread_local! {
-    static CALLS: RefCell<HashMap<String, i32>> = Default::default();
+    static CALLS: RefCell<HashMap<String, usize>> = Default::default();
+    // Operations that are running and must not be started a second time
+    static LOCKS: RefCell<HashSet<String>> = Default::default();
     // A timestamp of the last upgrading attempt
-    static UPGRADE_TIMESTAMP: RefCell<u64> = Default::default();
+    static UPGRADE_TIMESTAMP: Cell<u64> = const { Cell::new(0) };
+    // The hash of the last version we tried to install and the number of its failed installations
+    static ATTEMPTED_VERSION: RefCell<Vec<u8>> = Default::default();
+    static FAILED_INSTALLATIONS: Cell<u32> = const { Cell::new(0) };
+    // Indicates that we have logged already why the upgrade has to wait
+    static UPGRADE_POSTPONED: Cell<bool> = const { Cell::new(false) };
 }
 
-// Panics if an upgrade was initiated within the last 5 minutes. If something goes wrong
+// Returns an error if an upgrade was initiated within the last 5 minutes. If something goes wrong
 // and the canister was not upgraded (and hence the timer was not reset), after 5 minutes
 // we start ignoring the timestamp.
 pub fn check_for_pending_upgrade() -> Result<(), String> {
-    UPGRADE_TIMESTAMP.with(|cell| {
-        let upgrading_attempt = cell.borrow();
-        if *upgrading_attempt + 5 * MINUTE > time() {
-            return Err("canister upgrading".into());
-        }
-        Ok(())
-    })
+    let upgrading_attempt = UPGRADE_TIMESTAMP.get();
+    if upgrading_attempt > 0 && upgrading_attempt + INSTALLATION_TIMEOUT > time() {
+        return Err("canister upgrading, please try again in a few minutes".into());
+    }
+    Ok(())
 }
 
-pub fn open_call(id: &str) {
-    check_for_pending_upgrade().expect("no upgrades");
-    CALLS.with(|cell| {
-        let map = &mut *cell.borrow_mut();
-        map.entry(id.into()).and_modify(|c| *c += 1).or_insert(1);
-    });
+/// Counts as an open call until it's dropped. This also happens if the code after an `await`
+/// panics, so a failed operation can never block the upgrades.
+#[must_use = "the call counts as finished as soon as this value is dropped"]
+#[derive(Debug)]
+pub struct OpenCall(String);
+
+impl Drop for OpenCall {
+    fn drop(&mut self) {
+        CALLS.with(|cell| {
+            let calls = &mut *cell.borrow_mut();
+            if let Some(count) = calls.get_mut(&self.0) {
+                *count = count.saturating_sub(1);
+                if *count == 0 {
+                    calls.remove(&self.0);
+                }
+            }
+        })
+    }
 }
 
-pub fn close_call(id: &str) {
-    CALLS.with(|cell| {
-        let map = &mut *cell.borrow_mut();
-        let c = map.get_mut(id).expect("no open call found");
-        *c -= 1;
-    })
+/// Registers an outside call, so that no upgrade starts before it's finished.
+///
+/// Fails only right after the installation of a new version was requested: the answer would
+/// arrive in the new version, which doesn't know anything about the call.
+pub fn open_call(id: &str) -> Result<OpenCall, String> {
+    check_for_pending_upgrade()?;
+    CALLS.with(|cell| *cell.borrow_mut().entry(id.into()).or_insert(0) += 1);
+    Ok(OpenCall(id.into()))
 }
 
 pub fn calls_open() -> usize {
-    CALLS.with(|cell| cell.borrow().values().filter(|v| **v > 0).count())
+    CALLS.with(|cell| cell.borrow().len())
+}
+
+/// Keeps other runs of the same operation out until it's dropped. Counts as an open call too.
+#[must_use = "the operation is unlocked as soon as this value is dropped"]
+#[derive(Debug)]
+pub struct Lock(OpenCall);
+
+impl Drop for Lock {
+    fn drop(&mut self) {
+        LOCKS.with(|cell| cell.borrow_mut().remove(&self.0 .0));
+    }
+}
+
+/// Makes sure that an operation consisting of multiple outside calls doesn't overlap with itself.
+pub fn lock(operation: &str) -> Result<Lock, String> {
+    let call = open_call(operation)?;
+    if LOCKS.with(|cell| cell.borrow_mut().insert(operation.into())) {
+        Ok(Lock(call))
+    } else {
+        Err("your previous request is still being processed".into())
+    }
+}
+
+fn open_outside_call(id: &str) -> CallResult<OpenCall> {
+    open_call(id).map_err(|err| (RejectionCode::SysTransient, err))
+}
+
+/// Returns 32 bytes that nobody can predict.
+pub async fn random_bytes() -> Result<Vec<u8>, String> {
+    let _call = open_call("raw_rand")?;
+    let (bytes,) = raw_rand()
+        .await
+        .map_err(|err| format!("couldn't get random bytes: {:?}", err))?;
+    Ok(bytes)
+}
+
+/// Saves all changes made so far. If the code panics afterwards, only the later changes are undone.
+pub async fn commit() {
+    // This happens on every `await` of an outside call, so the answer doesn't matter.
+    let _ = random_bytes().await;
 }
 
 #[derive(CandidType, Deserialize)]
@@ -75,7 +143,7 @@ struct CanisterSettings {
 }
 
 pub async fn new() -> Result<Principal, String> {
-    open_call("create_canister");
+    let _call = open_call("create_canister")?;
     let result = call_with_payment(
         Principal::management_canister(),
         "create_canister",
@@ -83,7 +151,6 @@ pub async fn new() -> Result<Principal, String> {
         CYCLES_FOR_NEW_CANISTER,
     )
     .await;
-    close_call("create_canister");
 
     let (response,): (CanisterId,) =
         result.map_err(|err| format!("couldn't create a new canister: {:?}", err))?;
@@ -128,15 +195,13 @@ pub async fn management_canister_call<T: for<'a> ArgumentDecoder<'a>>(
         canister_id: Principal,
     }
 
-    open_call(method);
-    let result = call(
+    let _call = open_outside_call(method)?;
+    call(
         Principal::management_canister(),
         method,
         (In { canister_id },),
     )
-    .await;
-    close_call(method);
-    result
+    .await
 }
 
 #[derive(CandidType)]
@@ -160,7 +225,7 @@ pub async fn install(
         pub arg: Vec<u8>,
     }
 
-    open_call("install_code");
+    let _call = open_call("install_code")?;
     let result = call(
         Principal::management_canister(),
         "install_code",
@@ -172,32 +237,62 @@ pub async fn install(
         },),
     )
     .await;
-    close_call("install_code");
 
     result.map_err(|err| format!("couldn't install the WASM module: {:?}", err))?;
     Ok(())
 }
 
-pub fn upgrade_main_canister(logger: &mut Logger, wasm_module: &[u8], force: bool) {
-    check_for_pending_upgrade().expect("no upgrades");
-    logger.debug("Executing the canister upgrade...");
-    let calls = calls_open();
-    if calls > 0 && !force {
-        CALLS.with(|cell| {
-            logger.warn(format!(
-                "Upgrade execution postponed due to open canister calls: {:?}",
-                cell.borrow()
-                    .iter()
-                    .filter(|(_, calls)| **calls > 0)
-                    .collect::<Vec<_>>()
-            ))
-        });
-        return;
+fn hash(wasm_module: &[u8]) -> Vec<u8> {
+    Sha256::digest(wasm_module).to_vec()
+}
+
+/// Requests the installation of a new version as soon as there are no open calls. Has to be called
+/// repeatedly: if this code is still running some time after the request, the installation failed.
+///
+/// Returns `false` if the installation failed too many times and shouldn't be tried again.
+pub fn upgrade_main_canister(logger: &mut Logger, wasm_module: &[u8], force: bool) -> bool {
+    if check_for_pending_upgrade().is_err() {
+        return true;
     }
 
-    UPGRADE_TIMESTAMP.with(|cell| cell.replace(time()));
+    if UPGRADE_TIMESTAMP.replace(0) > 0 {
+        let failures = FAILED_INSTALLATIONS.get() + 1;
+        FAILED_INSTALLATIONS.set(failures);
+        logger.error(format!(
+            "The installation of the new version failed (attempt {} of {}).",
+            failures, MAX_FAILED_INSTALLATIONS
+        ));
+        // Meanwhile, an emergency release could have been approved. It must not be dropped because
+        // of the failures of another version.
+        if failures >= MAX_FAILED_INSTALLATIONS
+            && ATTEMPTED_VERSION.with(|cell| *cell.borrow() == hash(wasm_module))
+        {
+            FAILED_INSTALLATIONS.set(0);
+            return false;
+        }
+    }
 
-    notify(
+    if calls_open() > 0 && !force {
+        if !UPGRADE_POSTPONED.replace(true) {
+            logger.warn(format!(
+                "Upgrade execution postponed due to open canister calls: {:?}",
+                CALLS.with(|cell| cell.borrow().keys().cloned().collect::<Vec<_>>())
+            ));
+        }
+        return true;
+    }
+
+    let version = hash(wasm_module);
+    if ATTEMPTED_VERSION.with(|cell| cell.replace(version.clone())) != version {
+        FAILED_INSTALLATIONS.set(0);
+    }
+
+    logger.debug("Executing the canister upgrade...");
+    UPGRADE_POSTPONED.set(false);
+    UPGRADE_TIMESTAMP.set(time());
+
+    // We can't wait for the answer, because it would arrive in the new version.
+    if let Err(err) = notify(
         Principal::management_canister(),
         "install_code",
         (InstallCodeArgs {
@@ -206,8 +301,13 @@ pub fn upgrade_main_canister(logger: &mut Logger, wasm_module: &[u8], force: boo
             wasm_module,
             arg: ic_cdk::api::id().as_slice().to_vec(),
         },),
-    )
-    .expect("self-upgrade failed");
+    ) {
+        logger.error(format!(
+            "The canister upgrade couldn't be started: {:?}",
+            err
+        ));
+    }
+    true
 }
 
 pub async fn topup_with_cycles(canister_id: Principal, cycles: u64) -> Result<(), String> {
@@ -215,7 +315,7 @@ pub async fn topup_with_cycles(canister_id: Principal, cycles: u64) -> Result<()
     struct Args {
         pub canister_id: Principal,
     }
-    open_call("deposit_cycles");
+    let _call = open_call("deposit_cycles")?;
     let result = call_with_payment(
         Principal::management_canister(),
         "deposit_cycles",
@@ -223,7 +323,6 @@ pub async fn topup_with_cycles(canister_id: Principal, cycles: u64) -> Result<()
         cycles,
     )
     .await;
-    close_call("deposit_cycles");
     result.map_err(|err| format!("couldn't deposit cycles: {:?}", err))?;
     Ok(())
 }
@@ -236,9 +335,13 @@ pub async fn top_up(canister_id: Principal, min_cycle_balance: u64) -> Result<bo
             canister_id, err
         )
     })?;
-    let mut arr: [u8; 8] = Default::default();
-    arr.copy_from_slice(&bytes);
-    if u64::from_be_bytes(arr) < min_cycle_balance {
+    let balance: [u8; 8] = bytes.try_into().map_err(|_| {
+        format!(
+            "couldn't get balance from canister {}: wrong response",
+            canister_id
+        )
+    })?;
+    if u64::from_be_bytes(balance) < min_cycle_balance {
         topup_with_cycles(canister_id, min_cycle_balance)
             .await
             .map_err(|err| format!("failed to top up canister {}: {:?}", canister_id, err))?;
@@ -268,10 +371,8 @@ pub async fn icrc_transfer(
 }
 
 pub async fn call_canister_raw(id: Principal, method: &str, args: &[u8]) -> CallResult<Vec<u8>> {
-    open_call(method);
-    let result = call_raw(id, method, args, 0).await;
-    close_call(method);
-    result
+    let _call = open_outside_call(method)?;
+    call_raw(id, method, args, 0).await
 }
 
 pub async fn call_canister<T: ArgumentEncoder, R: for<'a> ArgumentDecoder<'a>>(
@@ -279,10 +380,8 @@ pub async fn call_canister<T: ArgumentEncoder, R: for<'a> ArgumentDecoder<'a>>(
     method: &str,
     args: T,
 ) -> CallResult<R> {
-    open_call(method);
-    let result = ic_cdk::call(id, method, args).await;
-    close_call(method);
-    result
+    let _call = open_outside_call(method)?;
+    ic_cdk::call(id, method, args).await
 }
 
 /// Notifies ALPS of how many tokens were minted in the weekly distribution.
@@ -300,4 +399,77 @@ pub async fn notify_alps_of_mint(minted_amount: u64) {
     // Fire and forget - we don't wait for response or handle errors
     // ALPS burning is a nice-to-have, not critical for minting
     let _result: Result<(), _> = notify(alps, "on_mint_notification", (minted_amount,));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_open_calls() {
+        assert_eq!(calls_open(), 0);
+        let first = open_call("transfer").unwrap();
+        let second = open_call("transfer").unwrap();
+        let other = open_call("balance").unwrap();
+        assert_eq!(calls_open(), 2);
+        drop(first);
+        assert_eq!(calls_open(), 2);
+        drop(second);
+        assert_eq!(calls_open(), 1);
+        drop(other);
+        assert_eq!(calls_open(), 0);
+
+        // A panic can't leave an open call behind
+        let result = std::panic::catch_unwind(|| {
+            let _call = open_call("transfer").unwrap();
+            let _lock = lock("withdrawal").unwrap();
+            assert_eq!(calls_open(), 2);
+            panic!("something went wrong");
+        });
+        assert!(result.is_err());
+        assert_eq!(calls_open(), 0);
+        assert!(lock("withdrawal").is_ok());
+    }
+
+    #[test]
+    fn test_locks() {
+        let first = lock("withdrawal_1").unwrap();
+        assert_eq!(
+            lock("withdrawal_1").unwrap_err(),
+            "your previous request is still being processed"
+        );
+        // The failed attempt didn't unlock anything
+        assert!(lock("withdrawal_1").is_err());
+        assert_eq!(calls_open(), 1);
+        assert!(lock("withdrawal_2").is_ok());
+        drop(first);
+        assert!(lock("withdrawal_1").is_ok());
+        assert_eq!(calls_open(), 0);
+    }
+
+    #[test]
+    fn test_waiting_for_open_calls() {
+        let mut logger = Logger::default();
+        let _call = open_call("transfer").unwrap();
+        for _ in 0..10 {
+            assert!(upgrade_main_canister(&mut logger, &[1, 2, 3], false));
+        }
+        assert_eq!(logger.events.len(), 1);
+        let warnings = &logger.events["WARN"];
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].message.contains("transfer"));
+    }
+
+    #[test]
+    fn test_no_calls_during_the_installation() {
+        UPGRADE_TIMESTAMP.set(1);
+        assert!(open_call("transfer").is_err());
+        assert!(lock("withdrawal").is_err());
+        assert!(check_for_pending_upgrade().is_err());
+        assert_eq!(calls_open(), 0);
+
+        UPGRADE_TIMESTAMP.set(0);
+        assert!(open_call("transfer").is_ok());
+        assert!(lock("withdrawal").is_ok());
+    }
 }

@@ -1,14 +1,13 @@
 import * as React from "react";
-import { ButtonWithLoading, HeadBar, ICP_LEDGER_ID, avatarUrl } from "./common";
+import { ButtonWithLoading, HeadBar, avatarUrl } from "./common";
 import { cropSquareToJpeg, loadFile } from "./form";
 import { User, UserFilter } from "./types";
-import { Principal } from "@dfinity/principal";
+import { getPublicKey } from "./logins";
 import { setTheme, CUSTOM_THEME_MIN_TOKENS, applyTheme } from "./theme";
 import { Theme } from "./types";
 
 export const Settings = ({ invite }: { invite?: string }) => {
     const user = window.user;
-    const [principal, setPrincipal] = React.useState(window.principalId);
     const [name, setName] = React.useState("");
     const [about, setAbout] = React.useState("");
     const [settings, setSettings] = React.useState<{ [name: string]: string }>(
@@ -95,9 +94,12 @@ export const Settings = ({ invite }: { invite?: string }) => {
                 "create_user",
                 name,
                 invite || "",
+                getPublicKey(),
             );
-            if ("Err" in response) {
-                return alert(`Error: ${response.Err}`);
+            if (!response || "Err" in response) {
+                return alert(
+                    `Error: ${response?.Err || "couldn't create the account, please try again"}`,
+                );
             }
         }
         const nameChange = user && user.name != name;
@@ -438,8 +440,8 @@ export const Settings = ({ invite }: { invite?: string }) => {
                                     className="left_half_spaced"
                                     htmlFor="own_theme"
                                 >
-                                    Non-controversial users (without pending or
-                                    confirmed reports and many downvotes)
+                                    Non-controversial users (without negative
+                                    rewards or recently confirmed reports)
                                 </label>
                             </div>
                         </div>
@@ -537,75 +539,6 @@ export const Settings = ({ invite }: { invite?: string }) => {
                     onClick={submit}
                     label="SAVE"
                 />
-                {window.user && (
-                    <div className="top_spaced column_container">
-                        <h2>Principal Change</h2>
-                        You can change your principal as follows:
-                        <ol>
-                            <li>
-                                Log in using the new authentication method (a
-                                new II anchor).
-                            </li>
-                            <li>
-                                Copy the displayed principal and log out again{" "}
-                                <b>without creating a new user</b>.
-                            </li>
-                            <li>
-                                Login back to your account using the old
-                                authentication method and paste the new
-                                principal in the text field below.
-                            </li>
-                            <li>Change the principal.</li>
-                            <li>
-                                Login with the new authentication method and
-                                confirm the principal change.
-                            </li>
-                        </ol>
-                        <div className="bottom_half_spaced">New principal</div>
-                        <input
-                            placeholder="Your principal"
-                            className="bottom_spaced"
-                            type="text"
-                            value={principal}
-                            onChange={(event) =>
-                                setPrincipal(event.target.value)
-                            }
-                        />
-                        {
-                            <ButtonWithLoading
-                                classNameArg={
-                                    principal != window.principalId
-                                        ? ""
-                                        : "inactive"
-                                }
-                                onClick={async () => {
-                                    const accountBalance =
-                                        await window.api.account_balance(
-                                            ICP_LEDGER_ID,
-                                            {
-                                                owner: Principal.fromText(
-                                                    user.principal,
-                                                ),
-                                            },
-                                        );
-                                    if (accountBalance > 0) {
-                                        alert(
-                                            "Your ICP balance is not empty. Please withdraw all funds before changing the principal.",
-                                        );
-                                        return;
-                                    }
-                                    await window.api.call<any>(
-                                        "request_principal_change",
-                                        principal.trim(),
-                                    );
-                                    localStorage.clear();
-                                    location.href = "/";
-                                }}
-                                label="CHANGE PRINCIPAL"
-                            />
-                        }
-                    </div>
-                )}
             </div>
         </>
     );

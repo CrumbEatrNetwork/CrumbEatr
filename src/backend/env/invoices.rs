@@ -16,8 +16,6 @@ use crate::{mutate, read};
 use super::canisters::{call_canister, ALPS_CANISTER_ID};
 use super::config::CONFIG;
 
-const INVOICE_MAX_AGE_HOURS: u64 = 24 * super::HOUR;
-
 #[derive(CandidType, Deserialize)]
 struct IcpXdrConversionRate {
     xdr_permyriad_per_icp: u64,
@@ -27,6 +25,10 @@ struct IcpXdrConversionRate {
 struct IcpXdrConversionRateCertifiedResponse {
     data: IcpXdrConversionRate,
 }
+
+/// The price follows the exchange rate, so it can increase between the quote and the payment. Without
+/// a tolerance, we would reject some payments with exactly the amount we have asked for.
+const PRICE_TOLERANCE_PERCENT: u64 = 5;
 
 #[derive(Clone, Deserialize, Serialize)]
 pub struct Invoice {
@@ -38,17 +40,34 @@ pub struct Invoice {
     time: u64,
     sub_account: Subaccount,
     pub account: AccountIdentifier,
+    /// The number of purchased credits. Zero for the payments received by older versions.
+    #[serde(default)]
+    pub credits: u64,
 }
 
+impl Invoice {
+    /// Returns the surcharge we get with the given balance or `None` if it's not enough to pay the
+    /// invoice. The base costs are always covered, only the surcharge can be smaller than planned.
+    fn payable_surcharge(&self, balance_e8s: u64) -> Option<u64> {
+        let minimum = self.e8s - self.e8s * PRICE_TOLERANCE_PERCENT / 100;
+        if balance_e8s < minimum.max(self.base_e8s) {
+            return None;
+        }
+        Some(balance_e8s.min(self.e8s) - self.base_e8s)
+    }
+}
+
+/// Payments that were not converted to credits yet. Unpaid invoices are never stored, so nobody can
+/// fill up the memory by requesting them.
 #[derive(Deserialize, Default, Serialize)]
 pub struct Invoices {
     invoices: HashMap<Principal, Invoice>,
 }
 
 impl Invoices {
+    /// Removes unpaid invoices left by older versions. Paid ones stay until they are redeemed.
     pub fn clean_up(&mut self) {
-        self.invoices
-            .retain(|_, invoice| time() - invoice.time < INVOICE_MAX_AGE_HOURS)
+        self.invoices.retain(|_, invoice| invoice.paid)
     }
 
     fn create(
@@ -80,113 +99,98 @@ impl Invoices {
             time,
             account,
             sub_account,
+            credits,
         };
         Ok(invoice)
+    }
+
+    /// Returns the payment that wasn't converted to credits yet.
+    pub fn unredeemed(&self, invoice_id: &Principal) -> Option<&Invoice> {
+        self.invoices.get(invoice_id).filter(|invoice| invoice.paid)
     }
 
     pub fn close(&mut self, invoice_id: &Principal) {
         self.invoices.remove(invoice_id);
     }
 
+    /// Checks if the requested amount of credits was paid for. If so, the payment is moved to the
+    /// treasury and stored until it's redeemed. Otherwise, returns an unpaid invoice.
+    ///
+    /// Must not run twice at the same time for the same principal: both runs would see the same
+    /// payment.
     pub async fn outstanding(
         invoice_id: &Principal,
         credits: u64,
         e8s_for_one_xdr: u64,
     ) -> Result<Invoice, String> {
-        // credits == 0 means "just get/create invoice for 1000 credits"
-        let effective_credits = if credits == 0 { 1000 } else { credits };
-        let expected_base_e8s = e8s_for_one_xdr * effective_credits / 1000;
-
-        let invoice = match read(|state| state.accounting.invoices.get(invoice_id).cloned()) {
-            Some(existing) => {
-                // If unpaid invoice doesn't match requested credits, replace it
-                if !existing.paid && existing.base_e8s != expected_base_e8s {
-                    let invoice = Self::create(*invoice_id, e8s_for_one_xdr, effective_credits)?;
-                    mutate(|state| {
-                        state
-                            .accounting
-                            .invoices
-                            .insert(*invoice_id, invoice.clone());
-                    });
-                    invoice
-                } else {
-                    existing
-                }
-            }
-            None => {
-                let invoice = Self::create(*invoice_id, e8s_for_one_xdr, effective_credits)?;
-                mutate(|state| {
-                    state
-                        .accounting
-                        .invoices
-                        .insert(*invoice_id, invoice.clone());
-                });
-                invoice
-            }
-        };
-        if invoice.paid {
+        if let Some(invoice) = read(|state| state.accounting.unredeemed(invoice_id).cloned()) {
             return Ok(invoice);
         }
+
+        read(|state| state.accepts_new_calls())?;
+
+        // credits == 0 means "just get/create invoice for 1000 credits"
+        let effective_credits = if credits == 0 { 1000 } else { credits };
+        let mut invoice = Self::create(*invoice_id, e8s_for_one_xdr, effective_credits)?;
         let balance = account_balance(invoice.account).await?;
 
-        let total_costs = Tokens::from_e8s(invoice.e8s);
-        let base_costs = Tokens::from_e8s(invoice.base_e8s);
-        let surcharge_e8s = total_costs.e8s().saturating_sub(base_costs.e8s());
-
-        if balance >= total_costs {
-            // Transfer base to treasury
-            transfer(
-                main_account(),
-                base_costs,
-                Memo(999),
-                Some(invoice.sub_account),
-            )
-            .await?;
-
-            // Transfer surcharge to ALPS
-            if surcharge_e8s > fee().e8s() {
-                if let Ok(alps_principal) = Principal::from_text(ALPS_CANISTER_ID) {
-                    let alps_account = AccountIdentifier::new(&alps_principal, &DEFAULT_SUBACCOUNT);
-                    let surcharge = Tokens::from_e8s(surcharge_e8s);
-                    let sub_account = invoice.sub_account;
-                    spawn(async move {
-                        let _ =
-                            transfer(alps_account, surcharge, Memo(1000), Some(sub_account)).await;
-                    });
-                }
-            }
-
-            // If after minting we still have some balance, move it to user's wallet.
-            let rest = Tokens::from_e8s(
-                balance.e8s().saturating_sub(
-                    total_costs
-                        .e8s()
-                        .checked_add(fee().e8s())
-                        .ok_or("wrong costs")?,
-                ),
-            );
-            if rest > fee() {
-                let future = transfer(
-                    AccountIdentifier::new(invoice_id, &DEFAULT_SUBACCOUNT),
-                    rest,
-                    Memo(999),
-                    Some(invoice.sub_account),
-                );
-                spawn(async {
-                    let _ = future.await;
-                });
-            }
-            mutate(|state| {
-                if let Some(invoice) = state.accounting.invoices.get_mut(invoice_id) {
-                    invoice.paid = true;
-                    invoice.paid_e8s = base_costs.e8s();
-                }
-            });
-        }
         // Don't error on low balance - just return unpaid invoice
         // Frontend will show payment instructions
-        read(|state| state.accounting.invoices.get(invoice_id).cloned())
-            .ok_or("no invoice found".into())
+        let Some(surcharge_e8s) = invoice.payable_surcharge(balance.e8s()) else {
+            return Ok(invoice);
+        };
+        let total_costs = Tokens::from_e8s(invoice.e8s);
+        let base_costs = Tokens::from_e8s(invoice.base_e8s);
+
+        // Transfer base to treasury
+        transfer(
+            main_account(),
+            base_costs,
+            Memo(999),
+            Some(invoice.sub_account),
+        )
+        .await?;
+
+        invoice.paid = true;
+        invoice.paid_e8s = base_costs.e8s();
+        mutate(|state| {
+            state
+                .accounting
+                .invoices
+                .insert(*invoice_id, invoice.clone())
+        });
+
+        // Transfer surcharge to ALPS
+        if surcharge_e8s > fee().e8s() {
+            if let Ok(alps_principal) = Principal::from_text(ALPS_CANISTER_ID) {
+                let alps_account = AccountIdentifier::new(&alps_principal, &DEFAULT_SUBACCOUNT);
+                let surcharge = Tokens::from_e8s(surcharge_e8s);
+                let sub_account = invoice.sub_account;
+                spawn(async move {
+                    let _ = transfer(alps_account, surcharge, Memo(1000), Some(sub_account)).await;
+                });
+            }
+        }
+
+        // If after minting we still have some balance, move it to user's wallet.
+        let rest = Tokens::from_e8s(
+            balance
+                .e8s()
+                .saturating_sub(total_costs.e8s().saturating_add(fee().e8s())),
+        );
+        if rest > fee() {
+            let future = transfer(
+                AccountIdentifier::new(invoice_id, &DEFAULT_SUBACCOUNT),
+                rest,
+                Memo(999),
+                Some(invoice.sub_account),
+            );
+            spawn(async {
+                let _ = future.await;
+            });
+        }
+
+        Ok(invoice)
     }
 }
 
@@ -268,9 +272,11 @@ pub async fn get_xdr_in_e8s() -> Result<u64, String> {
     }
 }
 
-pub async fn topup_with_icp(canister_id: &Principal, xdrs: u64) -> Result<u128, String> {
+/// Sends ICP from the treasury to the cycles minting canister. The cycles arrive only after the
+/// cycles minting canister was notified about the payment with `convert_to_cycles`.
+pub async fn pay_for_cycles(canister_id: &Principal, xdrs: u64) -> Result<BlockIndex, String> {
     let e8s = xdrs * get_xdr_in_e8s().await?;
-    let block_index = transfer(
+    transfer(
         AccountIdentifier::new(
             &MAINNET_CYCLES_MINTING_CANISTER_ID,
             &principal_to_subaccount(canister_id),
@@ -279,11 +285,13 @@ pub async fn topup_with_icp(canister_id: &Principal, xdrs: u64) -> Result<u128, 
         Memo(0x50555054),
         None,
     )
-    .await?;
-    notify(*canister_id, block_index).await
+    .await
 }
 
-async fn notify(canister_id: Principal, block_index: u64) -> Result<u128, String> {
+pub async fn convert_to_cycles(
+    canister_id: Principal,
+    block_index: BlockIndex,
+) -> Result<u128, String> {
     #[derive(CandidType)]
     struct NotifyTopUpArg {
         block_index: u64,
@@ -314,8 +322,18 @@ async fn notify(canister_id: Principal, block_index: u64) -> Result<u128, String
         },),
     )
     .await
-    .map_err(|err| format!("couldn't notify the CMC canister: {:?}", err))?;
-    result.map_err(|err| format!("CMC notification failed: {:?}", err))
+    .map_err(|err| {
+        format!(
+            "couldn't notify the CMC canister about the payment in block {}: {:?}",
+            block_index, err
+        )
+    })?;
+    result.map_err(|err| {
+        format!(
+            "CMC notification about the payment in block {} failed: {:?}",
+            block_index, err
+        )
+    })
 }
 
 pub fn principal_to_subaccount(principal_id: &Principal) -> Subaccount {
@@ -324,4 +342,94 @@ pub fn principal_to_subaccount(principal_id: &Principal) -> Subaccount {
     subaccount[0] = principal_id.len() as u8;
     subaccount[1..1 + principal_id.len()].copy_from_slice(principal_id);
     Subaccount(subaccount)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_only_paid_invoices_are_kept() {
+        let user = Principal::from_slice(&[1]);
+        let invoice = |paid| Invoice {
+            e8s: 2,
+            base_e8s: 1,
+            paid_e8s: 1,
+            paid,
+            time: 0,
+            sub_account: DEFAULT_SUBACCOUNT,
+            account: AccountIdentifier::new(&user, &DEFAULT_SUBACCOUNT),
+            credits: 1000,
+        };
+        let mut invoices = Invoices::default();
+        assert!(invoices.unredeemed(&user).is_none());
+
+        invoices.invoices.insert(user, invoice(false));
+        assert!(invoices.unredeemed(&user).is_none());
+        invoices.clean_up();
+        assert!(invoices.invoices.is_empty());
+
+        invoices.invoices.insert(user, invoice(true));
+        invoices.clean_up();
+        assert_eq!(invoices.unredeemed(&user).unwrap().credits, 1000);
+        invoices.close(&user);
+        assert!(invoices.unredeemed(&user).is_none());
+    }
+
+    #[test]
+    fn test_price_tolerance() {
+        let invoice = |base_e8s, e8s| Invoice {
+            e8s,
+            base_e8s,
+            paid_e8s: 0,
+            paid: false,
+            time: 0,
+            sub_account: DEFAULT_SUBACCOUNT,
+            account: AccountIdentifier::new(&Principal::from_slice(&[1]), &DEFAULT_SUBACCOUNT),
+            credits: 1000,
+        };
+        let quote = invoice(100_000_000, 118_940_000);
+        assert_eq!(quote.payable_surcharge(0), None);
+        assert_eq!(quote.payable_surcharge(118_940_000), Some(18_940_000));
+        // Surpluses are returned
+        assert_eq!(quote.payable_surcharge(900_000_000), Some(18_940_000));
+        // Someone paid the quote, but then the price increased by 5%
+        let new_price = invoice(105_000_000, 124_887_000);
+        assert_eq!(new_price.payable_surcharge(118_940_000), Some(13_940_000));
+        // 10% are too much
+        let new_price = invoice(110_000_000, 130_834_000);
+        assert_eq!(new_price.payable_surcharge(118_940_000), None);
+        // Without a surcharge, the treasury would have to pay for the difference
+        let without_surcharge = invoice(100, 100);
+        assert_eq!(without_surcharge.payable_surcharge(99), None);
+        assert_eq!(without_surcharge.payable_surcharge(100), Some(0));
+    }
+
+    #[test]
+    fn test_invoices_of_older_versions() {
+        #[derive(Serialize)]
+        struct OldInvoice {
+            e8s: u64,
+            base_e8s: u64,
+            paid_e8s: u64,
+            paid: bool,
+            time: u64,
+            sub_account: Subaccount,
+            account: AccountIdentifier,
+        }
+        let bytes = serde_cbor::to_vec(&OldInvoice {
+            e8s: 2,
+            base_e8s: 1,
+            paid_e8s: 1,
+            paid: true,
+            time: 3,
+            sub_account: DEFAULT_SUBACCOUNT,
+            account: AccountIdentifier::new(&Principal::from_slice(&[1]), &DEFAULT_SUBACCOUNT),
+        })
+        .unwrap();
+        let invoice: Invoice = serde_cbor::from_slice(&bytes).unwrap();
+        assert!(invoice.paid);
+        assert_eq!(invoice.paid_e8s, 1);
+        assert_eq!(invoice.credits, 0);
+    }
 }

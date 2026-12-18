@@ -1,4 +1,5 @@
 use super::assets;
+use crate::access::query_only;
 use crate::assets::{index_html_headers, INDEX_HTML};
 use crate::post::Post;
 use crate::read;
@@ -71,7 +72,7 @@ pub struct HttpResponse {
 
 #[ic_cdk_macros::update]
 fn http_request_update(req: HttpRequest) -> HttpResponse {
-    let path = &req.url;
+    let path = req.path();
     route(path)
         .map(|(headers, body)| HttpResponse {
             status_code: 200,
@@ -97,7 +98,8 @@ struct Metadata<'a> {
 
 #[ic_cdk_macros::query]
 fn http_request(req: HttpRequest) -> HttpResponse {
-    let path = &req.url;
+    query_only();
+    let path = req.path();
 
     use serde_json;
     use std::str::FromStr;
@@ -307,13 +309,21 @@ fn route(path: &str) -> Option<(Headers, ByteBuf)> {
                     "website",
                 )
             }
-            (Some("feed"), Some(filter)) => index(
-                domain,
-                &format!("feed/{}", filter),
-                filter,
-                &format!("Latest posts on {}", filter),
-                "website",
-            ),
+            (Some("feed"), Some(tags)) => {
+                // Contrary to all other cases, this part of the path can contain anything.
+                let path = tags
+                    .chars()
+                    .filter(|c| c.is_alphanumeric() || "+%-_.".contains(*c))
+                    .collect::<String>();
+                let title = filter(&path.replace('+', " "));
+                index(
+                    domain,
+                    &format!("feed/{}", path),
+                    &title,
+                    &format!("Latest posts on {}", title),
+                    "website",
+                )
+            }
             _ => assets::asset("/"),
         }
     })
@@ -376,6 +386,23 @@ fn should_return_proposals() {
 
     http_request_arg.url = "/api/v1/proposals?offset=6&limit=3".to_string();
     check_proposals(http_request_arg.clone(), 3_usize, 6_u32, 8_u32);
+}
+
+#[test]
+fn should_clean_feed_titles() {
+    let page = |path: &str| {
+        let (_, body) = route(path).unwrap();
+        String::from_utf8(body.to_vec()).unwrap()
+    };
+    let html = page("/feed/\"><script>alert('x')</script>");
+    assert!(!html.contains("<script>alert"));
+    assert!(html.contains("<title>scriptalertx</title>"));
+    assert!(html.contains("/#/feed/scriptalertx\""));
+
+    let html = page("/feed/bitcoin+icp");
+    assert!(html.contains("<title>bitcoin icp</title>"));
+    assert!(html.contains("/#/feed/bitcoin+icp\""));
+    assert!(html.contains("Latest posts on bitcoin icp"));
 }
 
 #[test]

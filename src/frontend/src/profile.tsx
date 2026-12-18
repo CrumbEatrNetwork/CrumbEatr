@@ -18,6 +18,7 @@ import {
     popUp,
     RealmList,
     noiseControlBanner,
+    secondsSince,
 } from "./common";
 import { Content } from "./content";
 import { Journal } from "./icons";
@@ -321,7 +322,7 @@ export const UserInfo = ({ profile }: { profile: User }) => {
                                     {type == "CRE" ? "credits" : "rewards"}
                                 </td>
                                 <td style={{ textAlign: "right" }}>
-                                    {<Content post={false} value={log} />}
+                                    {<Content linksOnly={true} value={log} />}
                                 </td>
                             </tr>
                         ),
@@ -694,9 +695,6 @@ const followeeList = (ids: UserId[]) => (
 );
 
 const daySeconds = 24 * 3600;
-
-const secondsSince = (val: BigInt) =>
-    (Number(new Date()) - Number(val) / 1000000) / 1000;
 
 export const FollowButton = ({ id }: { id: UserId }) => {
     const user = window.user;

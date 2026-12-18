@@ -2,7 +2,7 @@ use super::config::CONFIG;
 use super::post::{Extension, Post, PostId};
 use super::token::{self, account};
 use super::user::Predicate;
-use super::{invoices, HOUR};
+use super::{canisters, invoices, DAY, HOUR};
 use super::{user::UserId, State};
 use crate::mutate;
 use crate::token::Token;
@@ -120,14 +120,11 @@ impl Proposal {
         Ok(())
     }
 
-    fn execute(&mut self, state: &mut State, time: u64) -> Result<(), String> {
-        let supply_of_users_total = state.active_voting_power(time);
-        // decrease the total number according to the delay
-        let delay =
-            ((100 - (time.saturating_sub(self.timestamp) / (HOUR * 24))).max(1)) as f64 / 100.0;
-        let voting_power = (supply_of_users_total as f64 * delay) as u64;
-        self.voting_power = voting_power;
+    fn voting_ended(&self, time: u64) -> bool {
+        time >= self.timestamp + CONFIG.proposal_voting_period_days * DAY
+    }
 
+    fn execute(&mut self, state: &mut State, time: u64) -> Result<(), String> {
         let (approvals, rejects): (Token, Token) =
             self.bulletins
                 .iter()
@@ -138,8 +135,14 @@ impl Proposal {
                         (approvals, rejects + balance)
                     }
                 });
+        let votes = approvals + rejects;
+        let voting_power = state.total_voting_power(time, votes, |id| {
+            self.bulletins.iter().any(|(voter, _, _)| voter == id)
+        });
+        self.voting_power = voting_power;
+        let threshold = CONFIG.proposal_approval_threshold as u64;
 
-        if rejects * 100 >= voting_power * (100 - CONFIG.proposal_approval_threshold) as u64 {
+        if rejects > 0 && rejects * 100 >= voting_power * (100 - threshold) {
             self.status = Status::Rejected;
             // if proposal was rejected without a controversion, penalize the proposer
             if approvals * 100 < CONFIG.proposal_controversy_threashold as u64 * rejects {
@@ -157,66 +160,103 @@ impl Proposal {
                     "proposal rejection penalty",
                 );
                 let credit_balance = proposer.credits();
-                state.charge(
-                    self.proposer,
-                    credit_balance.min(CONFIG.proposal_rejection_penalty),
-                    "proposal rejection penalty",
-                )?;
+                state.update_dao_realm_controllers();
+                if credit_balance > 0 {
+                    state.charge(
+                        self.proposer,
+                        credit_balance.min(CONFIG.proposal_rejection_penalty),
+                        "proposal rejection penalty",
+                    )?;
+                }
             }
             return Ok(());
         }
 
-        if approvals * 100 >= voting_power * CONFIG.proposal_approval_threshold as u64 {
-            match &mut self.payload {
-                Payload::Fund(receiver, tokens) => mint_tokens(state, receiver, *tokens)?,
-                Payload::Reward(reward) => {
-                    let total: Token = reward.votes.iter().map(|(vp, _)| vp).sum();
-                    let tokens_to_mint: Token =
-                        reward.votes.iter().fold(0.0, |acc, (vp, reward)| {
-                            acc + *vp as f32 / total as f32 * *reward as f32
-                        }) as Token;
-                    mint_tokens(state, &reward.receiver, tokens_to_mint)?;
-                    reward.votes.clear();
-                    reward.minted = tokens_to_mint;
-                }
-                Payload::AddRealmController(realm_id, user_id) => {
-                    if let Some(realm) = state.realms.get_mut(realm_id) {
-                        realm.controllers.insert(*user_id);
-                        state.logger.info(format!(
-                            "User `{}` was added via proposal execution to the realm /{}",
-                            user_id, realm_id
-                        ));
-                    }
-                }
-                Payload::ICPTransfer(account, amount) => {
-                    let amount = *amount;
-                    let account = *account;
-                    set_timer(std::time::Duration::from_secs(1), move || {
-                        spawn(async move {
-                            if let Err(err) =
-                                invoices::transfer(account, amount, Memo(828282), None).await
-                            {
-                                mutate(|state| {
-                                    state.logger.error(format!(
-                                        "The execution of the ICP transfer proposal failed: {}",
-                                        err
-                                    ))
-                                })
-                            };
-                        })
-                    });
-                }
-                _ => {}
-            }
-            self.status = Status::Executed;
+        // Everyone gets some time to notice and to reject a proposal before it's executed.
+        if time < self.timestamp + CONFIG.proposal_min_voting_hours * HOUR {
+            return Ok(());
         }
 
+        let voting_ended = self.voting_ended(time);
+        let approved = approvals > 0
+            && (approvals * 100 >= voting_power * threshold
+                || voting_ended
+                    && approvals * 100 >= votes * threshold
+                    && approvals * 100 >= voting_power * CONFIG.proposal_quorum as u64);
+        if !approved {
+            if voting_ended {
+                self.status = Status::Cancelled;
+                state.logger.info(format!(
+                    "The [proposal](#/post/{}) didn't get enough votes and has expired.",
+                    self.post_id
+                ));
+            }
+            return Ok(());
+        }
+
+        // An installation would interrupt the execution, so it has to wait for the next run.
+        if canisters::check_for_pending_upgrade().is_err() {
+            return Ok(());
+        }
+
+        // If something goes wrong now, it would also go wrong the next time.
+        self.status = Status::Cancelled;
+        self.execute_payload(state)?;
+        self.status = Status::Executed;
+        Ok(())
+    }
+
+    fn execute_payload(&mut self, state: &mut State) -> Result<(), String> {
+        match &mut self.payload {
+            // The binaries are not part of the saved state, so they get lost in every upgrade.
+            Payload::Release(release) if release.binary.is_empty() => {
+                return Err("the binary of the release is missing".into())
+            }
+            Payload::Fund(receiver, tokens) => mint_tokens(state, receiver, *tokens)?,
+            Payload::Reward(reward) => {
+                let total: Token = reward.votes.iter().map(|(vp, _)| vp).sum();
+                let tokens_to_mint: Token = reward.votes.iter().fold(0.0, |acc, (vp, reward)| {
+                    acc + *vp as f32 / total as f32 * *reward as f32
+                }) as Token;
+                mint_tokens(state, &reward.receiver, tokens_to_mint)?;
+                reward.votes.clear();
+                reward.minted = tokens_to_mint;
+            }
+            Payload::AddRealmController(realm_id, user_id) => {
+                state.add_realm_controller(realm_id, *user_id)?;
+                state.logger.info(format!(
+                    "User `{}` was added via proposal execution to the realm /{}",
+                    user_id, realm_id
+                ));
+            }
+            Payload::ICPTransfer(account, amount) => {
+                let amount = *amount;
+                let account = *account;
+                // An upgrade would remove the timer, so it has to wait until the transfer is done.
+                let call = canisters::open_call("icp_transfer_proposal")?;
+                set_timer(std::time::Duration::from_secs(1), move || {
+                    spawn(async move {
+                        let result = invoices::transfer(account, amount, Memo(828282), None).await;
+                        drop(call);
+                        if let Err(err) = result {
+                            mutate(|state| {
+                                state.logger.error(format!(
+                                    "The execution of the ICP transfer proposal failed: {}",
+                                    err
+                                ))
+                            })
+                        };
+                    })
+                });
+            }
+            _ => {}
+        }
         Ok(())
     }
 }
 
 fn mint_tokens(state: &mut State, receiver: &str, mut tokens: Token) -> Result<(), String> {
-    let receiver = Principal::from_text(receiver).map_err(|e| e.to_string())?;
+    let receiver = parse_receiver(receiver)?;
     state.minting_mode = true;
     crate::token::mint(state, account(receiver), tokens);
     state.minting_mode = false;
@@ -240,12 +280,7 @@ impl Payload {
         let current_supply: Token = state.balances.values().sum();
         match self {
             Payload::AddRealmController(realm_id, user_id) => {
-                if !state.users.contains_key(user_id) {
-                    return Err("user not found".to_string());
-                }
-                if !state.realms.contains_key(realm_id) {
-                    return Err("realm not found".to_string());
-                }
+                state.check_new_realm_controller(realm_id, *user_id)?;
             }
             Payload::Release(release) => {
                 if release.commit.is_empty() {
@@ -258,8 +293,8 @@ impl Payload {
                 hasher.update(&release.binary);
                 release.hash = format!("{:x}", hasher.finalize());
             }
-            Payload::Fund(controller, tokens) => {
-                Principal::from_text(controller).map_err(|err| err.to_string())?;
+            Payload::Fund(receiver, tokens) => {
+                parse_receiver(receiver)?;
                 if current_supply >= CONFIG.maximum_supply {
                     return Err(
                         "no funding is allowed when the curent supply is above maximum".into(),
@@ -273,17 +308,44 @@ impl Payload {
                     ));
                 }
             }
-            Payload::Reward(_) => {
+            Payload::Reward(reward) => {
+                parse_receiver(&reward.receiver)?;
                 if current_supply >= CONFIG.maximum_supply {
                     return Err(
                         "no funding is allowed when the curent supply is above maximum".into(),
                     );
                 }
             }
-            _ => {}
+            Payload::ICPTransfer(_, amount) => {
+                if *amount < invoices::fee() {
+                    return Err("the amount is smaller than the transfer fee".to_string());
+                }
+                if amount.e8s() > CONFIG.proposal_max_icp * 100_000_000 {
+                    return Err(format!(
+                        "a proposal can't transfer more than {} ICP",
+                        CONFIG.proposal_max_icp
+                    ));
+                }
+                // Otherwise, many proposals could be used to bypass the maximum.
+                if state.proposals.iter().any(|proposal| {
+                    proposal.status == Status::Open
+                        && matches!(proposal.payload, Payload::ICPTransfer(_, _))
+                }) {
+                    return Err("there is already an open proposal for an ICP transfer".to_string());
+                }
+            }
+            Payload::Noop => {}
         }
         Ok(())
     }
+}
+
+fn parse_receiver(receiver: &str) -> Result<Principal, String> {
+    let principal = Principal::from_text(receiver).map_err(|err| err.to_string())?;
+    if principal == Principal::anonymous() {
+        return Err("wrong receiver".into());
+    }
+    Ok(principal)
 }
 
 pub fn propose(
@@ -311,19 +373,6 @@ pub fn propose(
     }
     let proposer = user.id;
     let proposer_name = user.name.clone();
-    // invalidate some previous proposals depending on their type
-    state
-        .proposals
-        .iter_mut()
-        .filter(|p| {
-            p.status == Status::Open
-                && matches!(p.payload, Payload::Release(_))
-                && matches!(payload, Payload::Release(_))
-        })
-        .for_each(|proposal| {
-            proposal.status = Status::Cancelled;
-        });
-
     let id = state.proposals.len() as u32;
 
     let post_id = Post::create(
@@ -336,6 +385,19 @@ pub fn propose(
         Some(CONFIG.dao_realm.to_owned()),
         Some(Extension::Proposal(id)),
     )?;
+
+    // invalidate some previous proposals depending on their type
+    state
+        .proposals
+        .iter_mut()
+        .filter(|p| {
+            p.status == Status::Open
+                && matches!(p.payload, Payload::Release(_))
+                && matches!(payload, Payload::Release(_))
+        })
+        .for_each(|proposal| {
+            proposal.status = Status::Cancelled;
+        });
 
     state.proposals.push(Proposal {
         post_id,
@@ -383,10 +445,16 @@ pub fn vote_on_proposal(
     data: &str,
 ) -> Result<(), String> {
     ensure_open(state, proposal_id)?;
+    if state.proposals[proposal_id as usize].voting_ended(time) {
+        return Err("the voting has ended".into());
+    }
     let mut proposals = std::mem::take(&mut state.proposals);
     let result = proposals[proposal_id as usize].vote(state, caller, approved, data);
     state.proposals = proposals;
     result?;
+    if let Some(user) = state.principal_to_user_mut(caller) {
+        user.last_activity = user.last_activity.max(time);
+    }
     execute_proposal(state, proposal_id, time)
 }
 
@@ -419,10 +487,12 @@ pub(super) fn execute_proposal(
             .logger
             .error(format!("Proposal execution failed: {:?}", err));
     }
-    if previous_state != proposal.status {
+    let closed = previous_state != proposal.status;
+    state.proposals = proposals;
+    // Finds the notifications by the status of the proposals, so they have to be back already.
+    if closed {
         state.denotify_users(&|user| user.active_within_weeks(time, 1) && user.balance > 0);
     }
-    state.proposals = proposals;
     result
 }
 
@@ -434,9 +504,12 @@ mod tests {
         env::{
             tests::{create_user, insert_balance, pr},
             time,
+            user::{CreditsDelta, Notification, Predicate},
+            MAX_REALM_CONTROLLERS, WEEK,
         },
         STATE,
     };
+    use ic_ledger_types::DEFAULT_SUBACCOUNT;
 
     #[test]
     fn test_invalid_proposal_id_keeps_history() {
@@ -506,13 +579,25 @@ mod tests {
                 Some(Extension::Proposal(id)),
             )
             .unwrap();
-            state.delete_post(pr(2), fake, vec![]).unwrap();
+            state.delete_post(pr(2), fake, vec!["fake".into()]).unwrap();
             assert_eq!(state.proposals[id as usize].status, Status::Open);
 
             // deleting the real proposal post still cancels
             let post_id = state.proposals[id as usize].post_id;
-            state.delete_post(pr(1), post_id, vec![]).unwrap();
+            state
+                .delete_post(pr(1), post_id, vec!["test".into()])
+                .unwrap();
             assert_eq!(state.proposals[id as usize].status, Status::Cancelled);
+
+            // closed proposals keep their result
+            let id = propose(state, pr(1), "test".into(), Payload::Noop, 0).unwrap();
+            let proposal = &mut state.proposals[id as usize];
+            proposal.status = Status::Executed;
+            let post_id = proposal.post_id;
+            state
+                .delete_post(pr(1), post_id, vec!["test".into()])
+                .unwrap();
+            assert_eq!(state.proposals[id as usize].status, Status::Executed);
         })
     }
 
@@ -526,24 +611,25 @@ mod tests {
             let user = state.users.get_mut(&id).unwrap();
             user.arbiter = true;
             user.dev = true;
-            let stranger = pr(99);
-            state.link_cold_wallet(stranger, id).unwrap();
+            let wallet = pr(99);
+            state.expect_cold_wallet(pr(1), wallet).unwrap();
+            state.link_cold_wallet(wallet, id).unwrap();
 
             assert_eq!(
-                propose(state, stranger, "fake".into(), Payload::Noop, 0),
+                propose(state, wallet, "fake".into(), Payload::Noop, 0),
                 Err("proposer user not found".into())
             );
             let proposal = propose(state, pr(1), "real".into(), Payload::Noop, 0).unwrap();
             assert_eq!(
-                vote_on_proposal(state, 0, stranger, proposal, true, ""),
+                vote_on_proposal(state, 0, wallet, proposal, true, ""),
                 Err("no user found".into())
             );
             assert!(state.proposals[proposal as usize].bulletins.is_empty());
 
-            // the user can get rid of the unwanted wallet
+            // the user can get rid of an unwanted wallet
             state.unlink_cold_wallet(pr(1)).unwrap();
             assert!(state.users[&id].cold_wallet.is_none());
-            assert!(!state.principals.contains_key(&stranger));
+            assert!(!state.principals.contains_key(&wallet));
         })
     }
 
@@ -779,69 +865,344 @@ mod tests {
                 .expect("couldn't propose");
 
             // make sure it is executed when 2/3 have voted
+            let time = CONFIG.proposal_min_voting_hours * HOUR;
             for i in 2..7 {
-                assert!(vote_on_proposal(state, 0, pr(i), prop_id, true, data).is_ok());
+                assert!(vote_on_proposal(state, time, pr(i), prop_id, true, data).is_ok());
                 assert_eq!(state.proposals.iter().last().unwrap().status, Status::Open);
             }
-            assert!(vote_on_proposal(state, 0, pr(7), prop_id, true, data).is_ok());
+            assert!(vote_on_proposal(state, time, pr(7), prop_id, true, data).is_ok());
             assert_eq!(state.proposals.iter().last().unwrap().status, Status::Open);
 
-            assert!(vote_on_proposal(state, 0, pr(8), prop_id, true, data).is_ok());
+            assert!(vote_on_proposal(state, time, pr(8), prop_id, true, data).is_ok());
             assert_eq!(
                 state.proposals.iter().last().unwrap().status,
                 Status::Executed
             );
             assert_eq!(
-                vote_on_proposal(state, 0, pr(9), prop_id, true, data),
+                vote_on_proposal(state, time, pr(9), prop_id, true, data),
                 Err("last proposal is not open".into())
             )
         })
     }
 
+    // Creates users with the specified balances and an arbiter without any tokens, who creates a
+    // proposal at the time 0.
+    fn create_proposal(state: &mut State, balances: &[Token], payload: Payload) -> u32 {
+        for (i, balance) in balances.iter().enumerate() {
+            create_user(state, pr(i as u8));
+            insert_balance(state, pr(i as u8), *balance);
+        }
+        let arbiter = create_user(state, pr(100));
+        state.users.get_mut(&arbiter).unwrap().arbiter = true;
+        propose(state, pr(100), "test".into(), payload, 0).unwrap()
+    }
+
+    fn cast_votes(state: &mut State, id: u32, time: u64, votes: &[(u8, bool)]) {
+        for (voter, approve) in votes {
+            vote_on_proposal(state, time, pr(*voter), id, *approve, "").unwrap();
+        }
+    }
+
     #[test]
-    fn test_reducing_voting_power() {
-        let data = &"".to_string();
+    fn test_voting_period() {
+        let end = CONFIG.proposal_voting_period_days * DAY;
+        let min = CONFIG.proposal_min_voting_hours * HOUR;
+        let status = |balances: &[Token], votes: &[(u8, bool)], times: &[u64]| {
+            STATE.with(|cell| {
+                cell.replace(Default::default());
+                let state = &mut *cell.borrow_mut();
+                let id = create_proposal(state, balances, Payload::Noop);
+                cast_votes(state, id, 0, votes);
+                times
+                    .iter()
+                    .map(|time| {
+                        if state.proposals[0].status == Status::Open {
+                            execute_proposal(state, id, *time).unwrap();
+                        }
+                        // Only a rejection costs something
+                        let arbiter = state.principal_to_user(pr(100)).unwrap();
+                        let rejected = state.proposals[0].status == Status::Rejected;
+                        assert_eq!(arbiter.arbiter, !rejected);
+                        assert_eq!(arbiter.rewards() < 0, rejected);
+                        state.proposals[0].status.clone()
+                    })
+                    .collect::<Vec<_>>()
+            })
+        };
+        use Status::*;
+
+        // 66% are enough, but not in the first days
+        assert_eq!(
+            status(&[66, 34], &[(0, true)], &[0, min - 1, min]),
+            vec![Open, Open, Executed]
+        );
+        // 34% are enough for an immediate rejection
+        assert_eq!(status(&[66, 34], &[(1, false)], &[0]), vec![Rejected]);
+
+        // Less than 66% have to wait until the end
+        assert_eq!(
+            status(&[65, 35], &[(0, true)], &[min, end - 1, end]),
+            vec![Open, Open, Executed]
+        );
+        // The quorum is 40%
+        assert_eq!(
+            status(&[40, 60], &[(0, true)], &[end - 1, end]),
+            vec![Open, Executed]
+        );
+        assert_eq!(
+            status(&[39, 61], &[(0, true)], &[end - 1, end]),
+            vec![Open, Cancelled]
+        );
+        // There were enough votes, but not enough of them approve
+        assert_eq!(
+            status(&[50, 30, 20], &[(0, true), (1, false)], &[end - 1, end]),
+            vec![Open, Cancelled]
+        );
+        assert_eq!(
+            status(&[50, 25, 25], &[(0, true), (1, false)], &[end - 1, end]),
+            vec![Open, Executed]
+        );
+        assert_eq!(
+            status(&[33, 67], &[(0, false)], &[end - 1, end]),
+            vec![Open, Cancelled]
+        );
+
+        // Without any votes every proposal expires
+        for balances in [&[][..], &[100]] {
+            assert_eq!(
+                status(balances, &[], &[0, min, 99 * DAY]),
+                vec![Open, Open, Cancelled]
+            );
+            // This used to be an overflow
+            assert_eq!(status(balances, &[], &[1000 * DAY]), vec![Cancelled]);
+            assert_eq!(status(balances, &[], &[u64::MAX]), vec![Cancelled]);
+        }
+    }
+
+    #[test]
+    fn test_votes_are_a_part_of_the_total() {
         STATE.with(|cell| {
             cell.replace(Default::default());
             let state = &mut *cell.borrow_mut();
-
-            // create voters, make each of them earn some karma
-            for i in 1..=3 {
-                let p = pr(i);
-                let id = create_user(state, p);
-                insert_balance(state, p, 100 * 100);
-                let user = state.users.get_mut(&id).unwrap();
-                user.change_rewards(100, "test");
+            let id = create_proposal(state, &[30, 30, 40, 100], Payload::Noop);
+            let now = CONFIG.voting_power_activity_weeks * WEEK + 2 * DAY;
+            let start = now - 3 * DAY;
+            state.proposals[0].timestamp = start;
+            // Only users 2 and 3 are active
+            for id in [2, 3] {
+                state.users.get_mut(&id).unwrap().last_activity = now;
             }
-            state.principal_to_user_mut(pr(1)).unwrap().arbiter = true;
+            assert_eq!(state.active_voting_power(now), 140);
 
-            let prop_id = propose(state, pr(1), "test".into(), Payload::Noop, time())
-                .expect("couldn't propose");
+            cast_votes(state, id, now, &[(0, true)]);
+            assert_eq!(state.proposals[0].voting_power, 170);
+            // This is a sign of activity
+            assert_eq!(state.users[&0].last_activity, now);
+            assert_eq!(state.active_voting_power(now), 170);
 
-            assert_eq!(
-                vote_on_proposal(state, time(), pr(1), prop_id, false, data),
-                Ok(())
-            );
-            assert_eq!(
-                state.proposals.iter().last().unwrap().voting_power,
-                10000 * 3
-            );
+            // The balance of the vote counts, even if the user gets more tokens or becomes inactive
+            insert_balance(state, pr(0), 1000);
+            execute_proposal(state, id, now).unwrap();
+            assert_eq!(state.proposals[0].voting_power, 170);
+            state.users.get_mut(&0).unwrap().last_activity = 0;
+            execute_proposal(state, id, now).unwrap();
+            assert_eq!(state.proposals[0].voting_power, 170);
 
-            // after a day we only count 99% of voting power
-            assert_eq!(execute_proposal(state, prop_id, time() + HOUR * 24), Ok(()));
-            assert_eq!(state.proposals.iter().last().unwrap().voting_power, 29700);
-            assert_eq!(state.proposals.iter().last().unwrap().status, Status::Open);
+            cast_votes(state, id, now, &[(1, true), (2, true)]);
+            assert_eq!(state.proposals[0].voting_power, 200);
+            assert_eq!(state.proposals[0].status, Status::Open);
 
-            // after a day we only count 98% of voting power and it's enough to reject
+            // No votes after the end
+            let end = start + CONFIG.proposal_voting_period_days * DAY;
             assert_eq!(
-                execute_proposal(state, prop_id, time() + 2 * HOUR * 24),
-                Ok(())
+                vote_on_proposal(state, end, pr(3), id, true, ""),
+                Err("the voting has ended".into())
             );
-            assert_eq!(state.proposals.iter().last().unwrap().voting_power, 29400);
+            execute_proposal(state, id, end).unwrap();
+            assert_eq!(state.proposals[0].status, Status::Executed);
+        })
+    }
+
+    #[test]
+    fn test_payload_validation() {
+        STATE.with(|cell| {
+            cell.replace(Default::default());
+            let state = &mut *cell.borrow_mut();
+            create_proposal(state, &[100], Payload::Noop);
+            for realm in [CONFIG.dao_realm, "TEST", "FULL"] {
+                state.realms.insert(realm.into(), Default::default());
+            }
+            let user = create_user(state, pr(50));
+            for id in 1000..1000 + MAX_REALM_CONTROLLERS as UserId {
+                let realm = state.realms.get_mut("FULL").unwrap();
+                realm.controllers.insert(id);
+            }
+            let icp = |amount| {
+                let account = AccountIdentifier::new(&pr(1), &DEFAULT_SUBACCOUNT);
+                Payload::ICPTransfer(account, Tokens::from_e8s(amount))
+            };
+            let reward = |receiver: &str| {
+                Payload::Reward(Reward {
+                    receiver: receiver.into(),
+                    votes: Default::default(),
+                    minted: 0,
+                })
+            };
+            let max_icp = CONFIG.proposal_max_icp * 100_000_000;
+            let proposals = state.proposals.len();
+            for payload in [
+                icp(0),
+                icp(9_999),
+                icp(max_icp + 1),
+                icp(u64::MAX),
+                reward("not a principal"),
+                reward("2vxsx-fae"),
+                Payload::Fund("2vxsx-fae".into(), 100),
+                Payload::Fund("".into(), 100),
+                Payload::AddRealmController(CONFIG.dao_realm.into(), user),
+                Payload::AddRealmController("MISSING".into(), user),
+                Payload::AddRealmController("FULL".into(), user),
+                Payload::AddRealmController("TEST".into(), 777),
+            ] {
+                assert!(propose(state, pr(100), "test".into(), payload, 0).is_err());
+            }
+            assert_eq!(state.proposals.len(), proposals);
+
+            propose(state, pr(100), "test".into(), icp(max_icp), 0).unwrap();
             assert_eq!(
-                state.proposals.iter().last().unwrap().status,
-                Status::Rejected
+                propose(state, pr(100), "test".into(), icp(10_000), 0),
+                Err("there is already an open proposal for an ICP transfer".into())
             );
+            state.proposals.last_mut().unwrap().status = Status::Rejected;
+            propose(state, pr(100), "test".into(), icp(10_000), 0).unwrap();
+
+            let id = propose(
+                state,
+                pr(100),
+                "test".into(),
+                Payload::AddRealmController("TEST".into(), user),
+                0,
+            )
+            .unwrap();
+            let time = CONFIG.proposal_min_voting_hours * HOUR;
+            cast_votes(state, id, time, &[(0, true)]);
+            assert_eq!(state.proposals[id as usize].status, Status::Executed);
+            assert!(state.realms["TEST"].controllers.contains(&user));
+            assert!(state.users[&user].controlled_realms.contains("TEST"));
+        })
+    }
+
+    // A proposal that can't be executed must not stay open.
+    #[test]
+    fn test_failing_proposal() {
+        STATE.with(|cell| {
+            cell.replace(Default::default());
+            let state = &mut *cell.borrow_mut();
+            let id = create_proposal(state, &[100], Payload::Noop);
+            state.proposals[0].payload = Payload::Fund("wrong".into(), 100);
+            cast_votes(state, id, 0, &[(0, true)]);
+            state.execute_proposals(CONFIG.proposal_min_voting_hours * HOUR);
+            assert_eq!(state.proposals[0].status, Status::Cancelled);
+            assert_eq!(state.balances.len(), 1);
+        })
+    }
+
+    #[test]
+    fn test_equal_payments() {
+        STATE.with(|cell| {
+            cell.replace(Default::default());
+            let state = &mut *cell.borrow_mut();
+            let payment = || Payload::Fund(pr(222).to_string(), 500);
+            create_proposal(state, &[100], payment());
+            propose(state, pr(100), "test".into(), payment(), 0).unwrap();
+            for id in 0..2 {
+                cast_votes(state, id, 0, &[(0, true)]);
+            }
+            state.execute_proposals(CONFIG.proposal_min_voting_hours * HOUR);
+            assert_eq!(state.proposals[0].status, Status::Executed);
+            assert_eq!(state.proposals[1].status, Status::Executed);
+            assert_eq!(state.balances[&account(pr(222))], 1000);
+        })
+    }
+
+    #[test]
+    fn test_release_without_binary() {
+        STATE.with(|cell| {
+            cell.replace(Default::default());
+            let state = &mut *cell.borrow_mut();
+            let id = create_proposal(state, &[100], Payload::Noop);
+            state.proposals[0].payload = Payload::Release(Release {
+                commit: "commit".into(),
+                hash: "hash".into(),
+                // This happens after every upgrade
+                binary: Default::default(),
+            });
+            vote_on_proposal(state, 0, pr(0), id, true, "hash").unwrap();
+            state.execute_proposals(CONFIG.proposal_min_voting_hours * HOUR);
+            assert_eq!(state.proposals[0].status, Status::Cancelled);
+        })
+    }
+
+    #[test]
+    fn test_notifications_about_proposals() {
+        STATE.with(|cell| {
+            cell.replace(Default::default());
+            let state = &mut *cell.borrow_mut();
+            let id = create_proposal(state, &[100 * crate::token::base()], Payload::Noop);
+            let unread = |state: &State| {
+                let notifications = &state.principal_to_user(pr(0)).unwrap().notifications;
+                notifications
+                    .values()
+                    .filter(|(notification, read)| {
+                        matches!(
+                            notification,
+                            Notification::Conditional(_, Predicate::Proposal(_))
+                        ) && !read
+                    })
+                    .count()
+            };
+            assert_eq!(unread(state), 1);
+            cast_votes(state, id, 0, &[(0, true)]);
+            assert_eq!(unread(state), 1);
+            state.execute_proposals(CONFIG.proposal_min_voting_hours * HOUR);
+            assert_eq!(state.proposals[0].status, Status::Executed);
+            assert_eq!(unread(state), 0);
+        })
+    }
+
+    // A release that can't be proposed must not cancel the previous one.
+    #[test]
+    fn test_unaffordable_release() {
+        STATE.with(|cell| {
+            cell.replace(Default::default());
+            let state = &mut *cell.borrow_mut();
+            create_proposal(state, &[100], Payload::Noop);
+            let release = || {
+                Payload::Release(Release {
+                    commit: "commit".into(),
+                    hash: Default::default(),
+                    binary: vec![1],
+                })
+            };
+            let proposer = state.principal_to_user_mut(pr(100)).unwrap();
+            proposer.dev = true;
+            let id = propose(state, pr(100), "test".into(), release(), 0).unwrap();
+
+            let proposer = state.principal_to_user_mut(pr(100)).unwrap();
+            let credits = proposer.credits();
+            proposer
+                .change_credits(credits, CreditsDelta::Minus, "")
+                .unwrap();
+            assert!(propose(state, pr(100), "test".into(), release(), 0).is_err());
+            assert_eq!(state.proposals[id as usize].status, Status::Open);
+
+            let proposer = state.principal_to_user_mut(pr(100)).unwrap();
+            proposer
+                .change_credits(credits, CreditsDelta::Plus, "")
+                .unwrap();
+            let new_id = propose(state, pr(100), "test".into(), release(), 0).unwrap();
+            assert_eq!(state.proposals[id as usize].status, Status::Cancelled);
+            assert_eq!(state.proposals[new_id as usize].status, Status::Open);
         })
     }
 
@@ -947,6 +1308,7 @@ mod tests {
         STATE.with(|cell| {
             cell.replace(Default::default());
             let state = &mut *cell.borrow_mut();
+            let voting_time = time() + CONFIG.proposal_min_voting_hours * HOUR;
 
             // create voters, make each of them earn some karma
             for i in 1..=3 {
@@ -994,7 +1356,7 @@ mod tests {
             .expect("couldn't propose");
 
             assert_eq!(
-                vote_on_proposal(state, time(), pr(1), prop_id, true, "30000"),
+                vote_on_proposal(state, voting_time, pr(1), prop_id, true, "30000"),
                 Err("reward amount is higher than the configured maximum of 10000 tokens".into())
             );
 
@@ -1002,17 +1364,17 @@ mod tests {
 
             // 200 tokens vote for reward of size 1000
             assert_eq!(
-                vote_on_proposal(state, time(), pr(1), prop_id, true, "1000"),
+                vote_on_proposal(state, voting_time, pr(1), prop_id, true, "1000"),
                 Ok(())
             );
             // 400 tokens vote for reward of size 200
             assert_eq!(
-                vote_on_proposal(state, time(), pr(2), prop_id, true, "200"),
+                vote_on_proposal(state, voting_time, pr(2), prop_id, true, "200"),
                 Ok(())
             );
             // 800 tokens vote for reward of size 500
             assert_eq!(
-                vote_on_proposal(state, time(), pr(3), prop_id, true, "500"),
+                vote_on_proposal(state, voting_time, pr(3), prop_id, true, "500"),
                 Ok(())
             );
 
@@ -1041,23 +1403,23 @@ mod tests {
             .expect("couldn't propose");
 
             assert_eq!(
-                vote_on_proposal(state, time(), pr(1), prop_id, true, "30000"),
+                vote_on_proposal(state, voting_time, pr(1), prop_id, true, "30000"),
                 Err("reward amount is higher than the configured maximum of 10000 tokens".into())
             );
 
             // 200 tokens vote for reward of size 1000
             assert_eq!(
-                vote_on_proposal(state, time(), pr(1), prop_id, true, "1000"),
+                vote_on_proposal(state, voting_time, pr(1), prop_id, true, "1000"),
                 Ok(())
             );
             // 400 tokens vote for reward of size 200
             assert_eq!(
-                vote_on_proposal(state, time(), pr(2), prop_id, true, "200"),
+                vote_on_proposal(state, voting_time, pr(2), prop_id, true, "200"),
                 Ok(())
             );
             // 800 tokens reject
             assert_eq!(
-                vote_on_proposal(state, time(), pr(3), prop_id, false, ""),
+                vote_on_proposal(state, voting_time, pr(3), prop_id, false, ""),
                 Ok(())
             );
 
@@ -1084,23 +1446,23 @@ mod tests {
             .expect("couldn't propose");
 
             assert_eq!(
-                vote_on_proposal(state, time(), pr(1), prop_id, true, "30000"),
+                vote_on_proposal(state, voting_time, pr(1), prop_id, true, "30000"),
                 Err("reward amount is higher than the configured maximum of 10000 tokens".into())
             );
 
             // 200 tokens vote for reward of size 1000
             assert_eq!(
-                vote_on_proposal(state, time(), pr(1), prop_id, true, "1000"),
+                vote_on_proposal(state, voting_time, pr(1), prop_id, true, "1000"),
                 Ok(())
             );
             // 400 tokens reject
             assert_eq!(
-                vote_on_proposal(state, time(), pr(2), prop_id, false, "200"),
+                vote_on_proposal(state, voting_time, pr(2), prop_id, false, "200"),
                 Ok(())
             );
             // 800 tokens vote for reward of size 500
             assert_eq!(
-                vote_on_proposal(state, time(), pr(3), prop_id, true, "500"),
+                vote_on_proposal(state, voting_time, pr(3), prop_id, true, "500"),
                 Ok(())
             );
 
@@ -1127,7 +1489,7 @@ mod tests {
             .expect("couldn't propose");
 
             assert_eq!(
-                vote_on_proposal(state, time(), pr(1), prop_id, true, "300"),
+                vote_on_proposal(state, voting_time, pr(1), prop_id, true, "300"),
                 Err("reward receivers can not vote".into())
             );
         })

@@ -148,6 +148,12 @@ fn test_add_post() {
 #[test]
 fn test_add_post_rejects_proposal_extension() {
     let (pic, backend) = setup("crumbeatr");
+    if create_test_user(&pic, backend, controller(), "test").is_none() {
+        eprintln!(
+            "Skipping test_add_post_rejects_proposal_extension because Wasm binary doesn't have create_test_user method"
+        );
+        return;
+    }
     let blobs: Vec<(String, Vec<u8>)> = Vec::new();
     let parent: Option<u64> = None;
     let realm: Option<String> = None;
@@ -170,34 +176,52 @@ fn test_add_post_rejects_proposal_extension() {
 #[test]
 fn test_cold_wallet_cannot_act_as_user() {
     let (pic, backend) = setup("crumbeatr");
-    let Some(victim_id) = create_test_user(&pic, backend, controller(), "victim") else {
+    let Some(user_id) = create_test_user(&pic, backend, controller(), "test") else {
         eprintln!(
             "Skipping test_cold_wallet_cannot_act_as_user because Wasm binary doesn't have create_test_user method"
         );
         return;
     };
-
-    // Linking doesn't need the approval of the user, so a stranger can do it.
-    let stranger = Principal::from_slice(&[1, 2, 3]);
-    let result = pic
-        .update_call(
-            backend,
-            stranger,
-            "link_cold_wallet",
-            encode_one(victim_id).unwrap(),
-        )
-        .unwrap();
-    let result: Result<(), String> = match result {
-        WasmResult::Reply(blob) => decode_one(&blob).unwrap(),
-        WasmResult::Reject(err) => unreachable!("{}", err),
+    let call = |caller: Principal, method: &str, arg: Vec<u8>| -> Result<(), String> {
+        match pic.update_call(backend, caller, method, arg).unwrap() {
+            WasmResult::Reply(blob) => decode_one(&blob).unwrap(),
+            WasmResult::Reject(err) => unreachable!("{}", err),
+        }
     };
-    assert_eq!(result, Ok(()));
+
+    // Nobody can link a wallet without the approval of the user.
+    let wallet = Principal::from_slice(&[1, 2, 3]);
+    assert_eq!(
+        call(wallet, "link_cold_wallet", encode_one(user_id).unwrap()),
+        Err("the owner of the account has to approve this wallet first".into())
+    );
+    assert_eq!(
+        call(
+            controller(),
+            "expect_cold_wallet",
+            encode_one(wallet).unwrap()
+        ),
+        Ok(())
+    );
+    assert_eq!(
+        call(wallet, "link_cold_wallet", encode_one(user_id).unwrap()),
+        Ok(())
+    );
 
     // The linked wallet must not be able to act on behalf of the user.
-    assert_eq!(
-        add_post(&pic, backend, stranger, "posted as victim", vec![], None),
-        Err("no user found".into())
-    );
+    let blobs: Vec<(String, Vec<u8>)> = Vec::new();
+    let parent: Option<u64> = None;
+    let realm: Option<String> = None;
+    let extension: Option<Vec<u8>> = None;
+    let error = pic
+        .update_call(
+            backend,
+            wallet,
+            "add_post",
+            encode_args(("posted as the user", blobs, parent, realm, extension)).unwrap(),
+        )
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::CanisterRejectedMessage);
     // The user themselves is not affected.
     assert!(add_post(&pic, backend, controller(), "hello", vec![], None).is_ok());
 }

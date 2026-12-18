@@ -4,9 +4,11 @@ import {
     bigScreen,
     blobToUrl,
     ButtonWithLoading,
+    externalImages,
     getTokens,
     Loading,
     IconToggleButton,
+    paidImages,
 } from "./common";
 import {
     Bars,
@@ -120,9 +122,9 @@ export const Form = ({
             let extension;
             if (poll) {
                 // Trim
-                poll.options = poll.options.filter(
-                    (option: string) => !!option,
-                );
+                poll.options = poll.options
+                    .map((option: string) => option.trim())
+                    .filter((option: string) => !!option);
                 extension = { Poll: poll };
             } else if (repost != undefined) {
                 extension = { Repost: repost };
@@ -258,7 +260,23 @@ export const Form = ({
     React.useEffect(() => {
         clearTimeout(timer);
         timer = setTimeout(async () => {
-            setTotalCosts((await costs(value, !!poll)) || totalCosts);
+            // Images which are a part of the edited post already, are free.
+            const newBlobs = Object.keys(tmpBlobs).filter(
+                (id) =>
+                    !(urls && id in urls) && value.includes(`(/blob/${id})`),
+            );
+            const oldImages = externalImages(content || "");
+            const newImages = externalImages(value).filter(
+                (url) => !oldImages.includes(url),
+            );
+            setTotalCosts(
+                (await costs(
+                    value,
+                    newBlobs.length,
+                    paidImages(newImages).length,
+                    !!poll,
+                )) || totalCosts,
+            );
         }, 1000);
     }, [value, poll]);
     React.useEffect(() => {
@@ -266,7 +284,14 @@ export const Form = ({
     }, [urls]);
     React.useEffect(() => setRealm(realmArg), [realmArg]);
     React.useEffect(() => {
-        const effContent = content || localStorage.getItem(draftKey) || "";
+        const draft = localStorage.getItem(draftKey);
+        let effContent = content || draft || "";
+        // The page reloads when the login expires, so there can be unsaved changes of an old post.
+        if (content && draft && draft != content) {
+            if (confirm("Do you want to restore your unsaved changes?"))
+                effContent = draft;
+            else localStorage.removeItem(draftKey);
+        }
         setValue(effContent);
         setLines(effContent.split("\n").length + 2);
     }, [content]);
@@ -544,7 +569,7 @@ export const Form = ({
                     {poll && (
                         <div className="column_container bottom_spaced">
                             <h2>Poll</h2>
-                            VARIANTS (ONE PER LINE):
+                            VARIANTS (ONE PER LINE, FROM 2 TO 20):
                             <textarea
                                 data-testid="poll-editor"
                                 rows={poll.options.length + 2}
@@ -607,26 +632,24 @@ let timer: any = null;
 let tagCache: any[] = [];
 let tagCosts: number = 0;
 
-const costs = async (value: string, poll: boolean) => {
+const costs = async (
+    value: string,
+    blobs: number,
+    externalImages: number,
+    poll: boolean,
+) => {
     const tags = getTokens("#$", value);
     if (tags.toString() != tagCache.toString()) {
         tagCosts = (await window.api.query("tags_cost", tags)) || 0;
         tagCache = tags;
     }
 
-    const blobImages = (value.match(/\(\/blob\/.+\)/g) || []).length;
-    const freeImageHosts = ["tenor.com"];
-    const externalImages = (
-        value.match(/!\[.*?\]\(https?:\/\/[^)]+\)/g) || []
-    ).filter(
-        (img) => !freeImageHosts.some((host) => img.includes(host)),
-    ).length;
     const { post_cost, blob_cost, poll_cost, external_image_cost } =
         window.backendCache.config;
     return (
         post_cost +
         tagCosts +
-        blobImages * blob_cost +
+        blobs * blob_cost +
         externalImages * external_image_cost +
         (poll ? poll_cost : 0)
     );

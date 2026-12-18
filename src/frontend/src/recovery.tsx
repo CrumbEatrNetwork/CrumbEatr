@@ -49,8 +49,9 @@ export const Recovery = () => {
                             )
                         )
                             return;
-                        await window.api.set_emergency_release(binary);
-                        alert("Done!");
+                        const result: any =
+                            await window.api.set_emergency_release(binary);
+                        alert(result?.Err ? `Error: ${result.Err}` : "Done!");
                     }}
                 />
                 {votes.length > 0 && (
@@ -74,10 +75,14 @@ export const Recovery = () => {
                         />
                         <ButtonWithLoading
                             onClick={async () => {
-                                await window.api.call(
+                                const result = await window.api.call<any>(
                                     "confirm_emergency_release",
                                     hash,
                                 );
+                                if (result?.Err) {
+                                    alert(`Error: ${result.Err}`);
+                                    return;
+                                }
                                 alert(
                                     "Your vote was submitted. If the hash was correct, your principal will appear in the list of supporters.",
                                 );

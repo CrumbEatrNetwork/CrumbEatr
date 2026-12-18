@@ -535,7 +535,8 @@ header {
 }
 
 .tweet-embed iframe {
-    max-width: 100% !important;
+    width: 100%;
+    max-width: 550px;
 }
 
 #scroll_up_button {

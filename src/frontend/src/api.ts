@@ -40,6 +40,8 @@ export type Backend = {
 
     set_emergency_release: (blob: Uint8Array) => Promise<JsonValue | null>;
 
+    expect_cold_wallet: (wallet: Principal) => Promise<JsonValue | null>;
+
     unlink_cold_wallet: () => Promise<JsonValue | null>;
 
     propose_release: (
@@ -60,7 +62,7 @@ export type Backend = {
         text: string,
         realm: string[],
         extension: Uint8Array[],
-    ) => Promise<null>;
+    ) => Promise<JsonValue | null>;
 
     add_post_blob: (id: string, blob: Uint8Array) => Promise<JsonValue | null>;
 
@@ -95,13 +97,21 @@ export type Backend = {
     ) => Promise<string | number>;
 };
 
+// If we get no answer, the call could still have been executed.
+const UNCLEAR_RESULT =
+    "there was no answer, please reload the page and check the result before you try again";
+
 export const ApiGenerator = (
     mainnetMode: boolean,
     defaultCanisterId: string,
     identity?: Identity,
 ): Backend => {
     let defaultPrincipal = Principal.fromText(defaultCanisterId);
-    const options: HttpAgentOptions = { identity };
+    // The key of a local network is not known in advance, so all requests have to wait for it.
+    const options: HttpAgentOptions = {
+        identity,
+        shouldFetchRootKey: !mainnetMode,
+    };
     if (mainnetMode) {
         options.host = `https://${CANISTER_ID}.ic0.app`;
     } else {
@@ -120,13 +130,6 @@ export const ApiGenerator = (
         options.host = `http://127.0.0.1:${port}`;
     }
     const agent = new HttpAgent(options);
-    if (!mainnetMode)
-        agent.fetchRootKey().catch((err) => {
-            console.warn(
-                "Unable to fetch root key. Check to ensure that your local replica is running",
-            );
-            console.error(err);
-        });
 
     const query_raw = async (
         canisterId = defaultCanisterId,
@@ -173,16 +176,19 @@ export const ApiGenerator = (
         canisterId = defaultPrincipal,
         methodName: string,
         arg: ArrayBuffer,
-    ): Promise<ArrayBuffer | null> => {
+    ): Promise<ArrayBuffer | { Err: string }> => {
         try {
             let { response, requestId } = await agent.call(
                 canisterId,
                 { methodName, arg },
                 identity,
             );
-            if (!response.ok) {
-                console.error(`Call error: ${response.statusText}`);
-                return null;
+            // The canister didn't accept the call, so there won't be any result.
+            if (response.body && "reject_code" in response.body) {
+                console.error(response);
+                return {
+                    Err: "the request was rejected, please check your input and reload the page",
+                };
             }
             const pollResult = await polling.pollForResponse(
                 agent,
@@ -193,7 +199,7 @@ export const ApiGenerator = (
             return pollResult.reply;
         } catch (error) {
             console.error(error);
-            return null;
+            return { Err: UNCLEAR_RESULT };
         }
     };
 
@@ -220,16 +226,19 @@ export const ApiGenerator = (
             arg7,
             arg8,
         ]);
-        const responseBytes = await call_raw(
+        const response = await call_raw(
             undefined,
             methodName,
             new TextEncoder().encode(JSON.stringify(effParams))
                 .buffer as ArrayBuffer,
         );
-        if (!responseBytes || !responseBytes.byteLength) {
+        if ("Err" in response) {
+            return response as T;
+        }
+        if (!response.byteLength) {
             return null;
         }
-        return JSON.parse(Buffer.from(responseBytes).toString("utf8"));
+        return JSON.parse(Buffer.from(response).toString("utf8"));
     };
 
     return {
@@ -246,17 +255,35 @@ export const ApiGenerator = (
                 "set_emergency_release",
                 arg,
             );
-            if (!response) {
-                return null;
+            if ("Err" in response) {
+                return response;
             }
             return IDL.decode([], response)[0];
+        },
+
+        expect_cold_wallet: async (
+            wallet: Principal,
+        ): Promise<JsonValue | null> => {
+            const arg = IDL.encode([IDL.Principal], [wallet]);
+            const response = await call_raw(
+                undefined,
+                "expect_cold_wallet",
+                arg,
+            );
+            if ("Err" in response) {
+                return response;
+            }
+            return IDL.decode(
+                [IDL.Variant({ Ok: IDL.Null, Err: IDL.Text })],
+                response,
+            )[0];
         },
 
         unlink_cold_wallet: async (): Promise<JsonValue | null> => {
             const arg = IDL.encode([], []);
             let response = await call_raw(undefined, "unlink_cold_wallet", arg);
-            if (!response) {
-                return null;
+            if ("Err" in response) {
+                return response;
             }
             return IDL.decode(
                 [IDL.Variant({ Ok: IDL.Null, Err: IDL.Text })],
@@ -274,8 +301,8 @@ export const ApiGenerator = (
                 [text, commit, blob],
             );
             const response = await call_raw(undefined, "propose_release", arg);
-            if (!response) {
-                return null;
+            if ("Err" in response) {
+                return response;
             }
             return IDL.decode(
                 [IDL.Variant({ Ok: IDL.Nat32, Err: IDL.Text })],
@@ -301,8 +328,8 @@ export const ApiGenerator = (
                 [text, blobs, parent, realm, extension],
             );
             const response = await call_raw(undefined, "add_post", arg);
-            if (!response) {
-                return null;
+            if ("Err" in response) {
+                return response;
             }
             return IDL.decode(
                 [IDL.Variant({ Ok: IDL.Nat64, Err: IDL.Text })],
@@ -313,16 +340,19 @@ export const ApiGenerator = (
             text: string,
             realm: string[],
             extension: Uint8Array[],
-        ): Promise<null> => {
+        ): Promise<JsonValue | null> => {
             const arg = IDL.encode(
                 [IDL.Text, IDL.Opt(IDL.Text), IDL.Opt(IDL.Vec(IDL.Nat8))],
                 [text, realm, extension],
             );
             const response = await call_raw(undefined, "add_post_data", arg);
-            if (!response) {
-                return null;
+            if ("Err" in response) {
+                return response;
             }
-            return null;
+            return IDL.decode(
+                [IDL.Variant({ Ok: IDL.Null, Err: IDL.Text })],
+                response,
+            )[0];
         },
         add_post_blob: async (
             id: string,
@@ -330,8 +360,8 @@ export const ApiGenerator = (
         ): Promise<JsonValue | null> => {
             const arg = IDL.encode([IDL.Text, IDL.Vec(IDL.Nat8)], [id, blob]);
             const response = await call_raw(undefined, "add_post_blob", arg);
-            if (!response) {
-                return null;
+            if ("Err" in response) {
+                return response;
             }
             return IDL.decode(
                 [IDL.Variant({ Ok: IDL.Null, Err: IDL.Text })],
@@ -341,8 +371,8 @@ export const ApiGenerator = (
         set_avatar: async (blob: Uint8Array): Promise<JsonValue | null> => {
             const arg = IDL.encode([IDL.Vec(IDL.Nat8)], [blob]);
             const response = await call_raw(undefined, "set_avatar", arg);
-            if (!response) {
-                return null;
+            if ("Err" in response) {
+                return response;
             }
             return IDL.decode(
                 [IDL.Variant({ Ok: IDL.Null, Err: IDL.Text })],
@@ -352,8 +382,8 @@ export const ApiGenerator = (
         remove_avatar: async (): Promise<JsonValue | null> => {
             const arg = IDL.encode([], []);
             const response = await call_raw(undefined, "remove_avatar", arg);
-            if (!response) {
-                return null;
+            if ("Err" in response) {
+                return response;
             }
             return IDL.decode(
                 [IDL.Variant({ Ok: IDL.Null, Err: IDL.Text })],
@@ -363,8 +393,8 @@ export const ApiGenerator = (
         commit_post: async (): Promise<JsonValue | null> => {
             const arg = IDL.encode([], []);
             const response = await call_raw(undefined, "commit_post", arg);
-            if (!response) {
-                return null;
+            if ("Err" in response) {
+                return response;
             }
             return IDL.decode(
                 [IDL.Variant({ Ok: IDL.Nat64, Err: IDL.Text })],
@@ -389,8 +419,8 @@ export const ApiGenerator = (
                 [id, text, blobs, patch, realm],
             );
             const response = await call_raw(undefined, "edit_post", arg);
-            if (!response) {
-                return null;
+            if ("Err" in response) {
+                return response;
             }
             return IDL.decode(
                 [IDL.Variant({ Ok: IDL.Null, Err: IDL.Text })],
@@ -434,8 +464,16 @@ export const ApiGenerator = (
                 });
                 return amount;
             } catch (e) {
-                let err = e as unknown as IcrcTransferError<string>;
-                return err.message;
+                const err = e as IcrcTransferError<any>;
+                if (!err.errorType) return err.message;
+                // Either our own explanation or the name of the error, e.g. `InsufficientFunds`.
+                return (
+                    err.errorType.GenericError?.message ||
+                    Object.keys(err.errorType)[0]
+                        .replace(/([A-Z])/g, " $1")
+                        .trim()
+                        .toLowerCase()
+                );
             }
         },
 
@@ -459,8 +497,8 @@ export const ApiGenerator = (
                 ],
             );
             const response = await call_raw(ICP_LEDGER_ID, "transfer", arg);
-            if (!response) {
-                return null;
+            if ("Err" in response) {
+                return response;
             }
             return IDL.decode(
                 [IDL.Variant({ Ok: IDL.Nat64, Err: IDL.Unknown })],

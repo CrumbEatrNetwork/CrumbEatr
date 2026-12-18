@@ -1,13 +1,19 @@
+use std::cell::UnsafeCell;
 use std::cmp::{Ordering, PartialOrd};
 
 use super::reports::ReportState;
 use super::*;
-use super::{storage::Storage, user::UserId};
+use super::{
+    storage::{Position, Storage},
+    user::UserId,
+};
 use crate::reports::Report;
 use crate::{mutate, performance_counter};
 use serde::{Deserialize, Serialize};
 
-static mut CACHE: Option<BTreeMap<PostId, Box<Post>>> = None;
+thread_local! {
+    static CACHE: UnsafeCell<BTreeMap<PostId, Box<Post>>> = Default::default();
+}
 
 // This is a static cache that is only populated during one queries's life cycle. The reason why it's
 // needed is that `Post::get` always returns a reference to a post. But when we load an archived
@@ -19,45 +25,93 @@ static mut CACHE: Option<BTreeMap<PostId, Box<Post>>> = None;
 // to the heap) and then only add the pointers to the boxed value into the cache. This way,
 // when we get a reference to a post and dereference twice, we get a stable reference.
 fn cache<'a>() -> &'a mut BTreeMap<PostId, Box<Post>> {
-    unsafe {
-        if CACHE.is_none() {
-            CACHE = Some(Default::default())
-        }
-        CACHE.as_mut().expect("no cache instantiated")
-    }
+    CACHE.with(|cell| unsafe { &mut *cell.get() })
+}
+
+/// Must only be called if there are no references to cached posts, hence outside of `read` and
+/// `mutate`.
+pub(crate) fn clear_cache() {
+    cache().clear();
 }
 
 pub type PostId = u64;
 
-/// Whitelisted image hosts exempt from external image charges (e.g. gif services)
-const FREE_IMAGE_HOSTS: &[&str] = &["tenor.com"];
+/// Images from this host and its subdomains are exempt from external image charges.
+const FREE_IMAGE_HOST: &str = "tenor.com";
 
-/// Count external images in markdown body (any http/https URL, not internal /blob/)
-/// Parses markdown image syntax: ![alt](url)
-pub fn count_external_images(body: &str) -> usize {
-    let mut count = 0;
-    let mut remaining = body;
+/// The shortest and the longest duration of a poll in hours.
+const POLL_DURATION_HOURS: std::ops::RangeInclusive<u64> = 24..=7 * 24;
+const POLL_OPTIONS: std::ops::RangeInclusive<usize> = 2..=20;
 
-    while let Some(start) = remaining.find("![") {
-        remaining = &remaining[start + 2..];
-        // Find the ]( sequence
-        if let Some(bracket_end) = remaining.find("](") {
-            remaining = &remaining[bracket_end + 2..];
-            // Find the closing )
-            if let Some(paren_end) = remaining.find(')') {
-                let url = &remaining[..paren_end];
-                let url_lower = url.to_lowercase();
-                // Charge for external URLs, except whitelisted hosts
-                if (url_lower.starts_with("http://") || url_lower.starts_with("https://"))
-                    && !FREE_IMAGE_HOSTS.iter().any(|host| url_lower.contains(host))
-                {
-                    count += 1;
+/// Returns the URLs of all images in the markdown text that are not stored by us: `![alt](url)`,
+/// `![alt](<url>)`, `![alt](url "title")`.
+///
+/// The frontend uses the same algorithm (see `externalImages` in `common.tsx`) and only shows those
+/// external images that are returned by it. Always change both of them.
+pub fn external_images(body: &str) -> BTreeSet<String> {
+    let whitespace = [' ', '\t', '\n', '\r'];
+    let mut urls = BTreeSet::new();
+    let mut rest = body;
+    while let Some(start) = rest.find("![") {
+        rest = &rest[start + 2..];
+        let Some(destination) = rest.find("](") else {
+            break;
+        };
+        rest = rest[destination + 2..].trim_start_matches(whitespace);
+        let end = if let Some(bracketed) = rest.strip_prefix('<') {
+            rest = bracketed;
+            rest.find(['>', '\n'])
+        } else {
+            let mut depth = 0;
+            rest.find(|c| {
+                match c {
+                    '(' => depth += 1,
+                    ')' if depth == 0 => return true,
+                    ')' => depth -= 1,
+                    _ => {}
                 }
-                remaining = &remaining[paren_end + 1..];
-            }
+                whitespace.contains(&c)
+            })
+        };
+        let (url, remaining) = rest.split_at(end.unwrap_or(rest.len()));
+        rest = remaining;
+        let scheme = url.split("://").next().unwrap_or_default();
+        if scheme.len() < url.len()
+            && (scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
+        {
+            urls.insert(url.to_string());
+        }
+    }
+    urls
+}
+
+/// Returns the number of external images the user has to pay for.
+fn paid_images<'a>(mut urls: impl Iterator<Item = &'a String>) -> Credits {
+    let mut count = 0;
+    for url in &mut urls {
+        // Everything but a plain host name is suspicious here, for example user names or ports.
+        let host = url
+            .split("://")
+            .nth(1)
+            .and_then(|rest| rest.split('/').next())
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        let free = host
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
+            && (host == FREE_IMAGE_HOST || host.ends_with(&format!(".{}", FREE_IMAGE_HOST)));
+        if !free {
+            count += 1;
         }
     }
     count
+}
+
+/// Removes repeated images, otherwise we'd have to store them multiple times.
+pub fn unique_blobs(mut blobs: Vec<(String, Blob)>) -> Vec<(String, Blob)> {
+    let mut ids = BTreeSet::new();
+    blobs.retain(|(id, _)| ids.insert(id.clone()));
+    blobs
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -71,6 +125,31 @@ pub struct Poll {
     pub weighted_by_karma: BTreeMap<u16, i64>,
     #[serde(default)]
     pub weighted_by_tokens: BTreeMap<u16, Token>,
+}
+
+impl Poll {
+    // Saturates because there was no limit for the duration in the past.
+    fn end(&self, start: Time) -> Time {
+        start.saturating_add(self.deadline.saturating_mul(HOUR))
+    }
+
+    /// Checks the settings of a new poll.
+    fn validate(&self) -> Result<(), String> {
+        if !POLL_OPTIONS.contains(&self.options.len()) {
+            return Err(format!(
+                "a poll needs between {} and {} options",
+                POLL_OPTIONS.start(),
+                POLL_OPTIONS.end()
+            ));
+        }
+        if self.options.iter().any(|option| option.trim().is_empty()) {
+            return Err("poll options can't be empty".into());
+        }
+        if !POLL_DURATION_HOURS.contains(&self.deadline) {
+            return Err("a poll has to be open between 1 and 7 days".into());
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -92,7 +171,7 @@ pub struct Post {
     pub tags: BTreeSet<String>,
     pub reactions: BTreeMap<u16, BTreeSet<UserId>>,
     pub patches: Vec<(u64, String)>,
-    pub files: BTreeMap<String, (u64, usize)>,
+    pub files: BTreeMap<String, Position>,
     pub tree_size: u32,
     pub tree_update: u64,
     pub report: Option<Report>,
@@ -209,7 +288,8 @@ impl Post {
             if poll.options.len() as u16 <= vote {
                 return Err("invalid vote".into());
             }
-            if time > timestamp + HOUR * poll.deadline {
+            let end = poll.end(timestamp);
+            if time > end {
                 return Err("poll expired".into());
             }
 
@@ -218,9 +298,7 @@ impl Post {
                 // if the voter voted unanonymously
                 if poll.votes.values().flatten().any(|id| id == &user_id) {
                     // check if the user can still re-vote
-                    if time + CONFIG.poll_revote_deadline_hours * HOUR
-                        >= timestamp + HOUR * poll.deadline
-                    {
+                    if time + CONFIG.poll_revote_deadline_hours * HOUR >= end {
                         return Err("your vote cannot be changed anymore".into());
                     }
                     poll.votes.values_mut().for_each(|votes| {
@@ -261,9 +339,7 @@ impl Post {
             }
         }
 
-        if !blobs.iter().all(|(key, blob)| {
-            key.len() <= 8 && blob.len() > 0 && blob.len() <= CONFIG.max_blob_size_bytes
-        }) {
+        if !blobs.iter().all(|(id, blob)| valid_blob(id, blob)) {
             return Err("invalid blobs".into());
         }
 
@@ -276,24 +352,22 @@ impl Post {
         Ok(())
     }
 
-    pub async fn save_blobs(post_id: PostId, blobs: Vec<(String, Blob)>) -> Result<(), String> {
-        let existing_blobs = read(|state| {
-            Post::get(state, &post_id)
-                .map(|post| post.files.keys().cloned().collect::<BTreeSet<_>>())
-        })
-        .unwrap_or_default();
+    // Files are stored under the key `<blob id>@<bucket id>`.
+    fn has_blob(&self, blob_id: &str) -> bool {
+        self.files
+            .keys()
+            .any(|key| key.split('@').next() == Some(blob_id))
+    }
 
-        for (id, blob) in blobs
-            .into_iter()
-            .filter(|(id, _)| !existing_blobs.contains(id))
-        {
+    pub async fn save_blobs(post_id: PostId, blobs: Vec<(String, Blob)>) -> Result<(), String> {
+        for (id, blob) in blobs {
             match Storage::write_to_bucket(blob.as_slice()).await {
                 Ok((bucket_id, offset)) => mutate(|state| {
-                    Post::mutate(state, &post_id, |post| {
-                        post.files
-                            .insert(format!("{}@{}", id, bucket_id), (offset, blob.len()));
-                        Ok(())
-                    })
+                    state.add_file(
+                        &post_id,
+                        format!("{}@{}", id, bucket_id),
+                        (offset, blob.len()),
+                    )
                 }),
                 Err(err) => {
                     let msg = format!("Couldn't write a blob to bucket: {:?}", err);
@@ -305,28 +379,31 @@ impl Post {
         Ok(())
     }
 
+    /// Deletes the post if the report was confirmed and returns its files in this case.
     pub fn vote_on_report(
         &mut self,
         arbiters: usize,
         arbiter: UserId,
         confirmed: bool,
-    ) -> Result<(), String> {
+    ) -> Result<BTreeMap<String, Position>, String> {
         if self.user == arbiter {
             return Err("no voting on own posts".into());
         }
         let report = self.report.as_mut().ok_or("no report found".to_string())?;
         if let ReportState::Confirmed = report.vote(arbiters, arbiter, confirmed)? {
-            self.delete(vec![self.body.clone()]);
+            return Ok(self.delete(vec![self.body.clone()]));
         }
-        Ok(())
+        Ok(Default::default())
     }
 
     pub fn is_deleted(&self) -> bool {
         !self.hashes.is_empty()
     }
 
-    pub fn delete(&mut self, versions: Vec<String>) {
-        self.files.clear();
+    /// Returns the files of the post, because they are stored in a different canister and have to be
+    /// erased there.
+    #[must_use]
+    pub fn delete(&mut self, versions: Vec<String>) -> BTreeMap<String, Position> {
         self.body.clear();
         self.patches.clear();
         self.tags.clear();
@@ -342,6 +419,7 @@ impl Post {
         if let Some(report) = self.report.as_mut() {
             report.closed = true;
         }
+        std::mem::take(&mut self.files)
     }
 
     pub fn costs(&self, state: &State, blobs: usize) -> Credits {
@@ -394,37 +472,31 @@ impl Post {
     /// Checks if the poll has ended. If not, returns `Ok(false)`. If the poll ended,
     /// returns `Ok(true)` and assings the result weighted by the token voting power.
     pub fn conclude_poll(state: &mut State, post_id: &PostId, now: u64) -> Result<bool, String> {
-        let user_balances = Post::get(state, post_id)
-            .and_then(|post| {
-                if let Some(Extension::Poll(poll)) = post.extension.as_ref() {
-                    let user_ids = poll.votes.values().flatten().cloned();
-                    let balances = user_ids
-                        .filter_map(|id| {
-                            state.users.get(&id).map(|user| (id, user.total_balance()))
-                        })
-                        .collect::<BTreeMap<_, _>>();
-                    Some(balances)
-                } else {
-                    None
-                }
-            })
-            .ok_or("no post with poll found")?;
+        let post = Post::get(state, post_id).ok_or("no post found")?;
+        let Some(Extension::Poll(poll)) = post.extension.as_ref() else {
+            return Err("no poll extension".into());
+        };
+        if poll.end(post.timestamp()) > now {
+            return Ok(false);
+        }
 
-        Post::mutate(state, post_id, |post| {
-            let timestamp = post.timestamp();
-            if let Some(Extension::Poll(poll)) = post.extension.as_mut() {
-                if timestamp + poll.deadline * HOUR > now {
-                    return Ok(false);
-                }
-                poll.weighted_by_tokens = poll
-                    .votes
+        let weighted_by_tokens = poll
+            .votes
+            .iter()
+            .map(|(option, ids)| {
+                let votes = ids
                     .iter()
-                    .map(|(k, ids)| (*k, ids.iter().filter_map(|id| user_balances.get(id)).sum()))
-                    .collect();
-
-                return Ok(true);
+                    .filter_map(|id| state.users.get(id))
+                    .map(|user| user.total_balance())
+                    .sum();
+                (*option, votes)
+            })
+            .collect();
+        Post::mutate(state, post_id, |post| {
+            if let Some(Extension::Poll(poll)) = post.extension.as_mut() {
+                poll.weighted_by_tokens = weighted_by_tokens;
             }
-            Err("no poll extension".into())
+            Ok(true)
         })
     }
 
@@ -438,15 +510,29 @@ impl Post {
         principal: Principal,
         timestamp: u64,
     ) -> Result<(), String> {
-        mutate(|state| {
+        let blobs = mutate(|state| {
             let user = state.principal_to_user(principal).ok_or("no user found")?;
             let mut post = Post::get(state, &id).ok_or("no post found")?.clone();
             if post.user != user.id {
                 return Err("unauthorized".to_string());
             }
-            if let Some(false) = picked_realm.as_ref().map(|name| user.realms.contains(name)) {
-                if post.parent.is_none() {
-                    return Err("you're not in the realm".into());
+            if post.is_deleted() {
+                return Err("post deleted".into());
+            }
+            // Comments always belong to the same realm as the discussion, and proposals to the DAO.
+            let picked_realm = if post.parent.is_some()
+                || matches!(post.extension, Some(Extension::Proposal(_)))
+            {
+                post.realm.clone()
+            } else {
+                realm_id(picked_realm)
+            };
+            if picked_realm != post.realm {
+                if let Some(realm_id) = &picked_realm {
+                    if !user.realms.contains(realm_id) || !state.realms.contains_key(realm_id) {
+                        return Err("you're not in the realm".into());
+                    }
+                    check_realm_gate(state, user, realm_id)?;
                 }
             }
             let user_id = user.id;
@@ -459,25 +545,26 @@ impl Post {
                 return Err("maximum edit history reached".into());
             }
 
+            // Images that are part of the post already, don't need to be stored again.
+            let mut blobs = unique_blobs(blobs);
+            blobs.retain(|(id, _)| !post.has_blob(id));
+            if !blobs.is_empty() {
+                state.accepts_new_calls()?;
+            }
+
+            let old_images = external_images(&post.body);
             post.tags = tags(CONFIG.max_tag_length, &body);
             post.body.clone_from(&body);
             post.valid(&blobs)?;
-            let old_blob_ids = post
-                .files
-                .keys()
-                .filter_map(|key| key.split('@').next())
-                .collect::<BTreeSet<_>>();
-            let new_blobs = blobs
-                .iter()
-                .filter(|(id, _)| !old_blob_ids.contains(id.as_str()))
-                .count();
-            let costs = post.costs(state, new_blobs);
+            let added_images = paid_images(external_images(&body).difference(&old_images));
+            let costs = post.costs(state, blobs.len()) + added_images * CONFIG.external_image_cost;
             state.charge_in_realm(
                 user_id,
                 costs,
                 post.realm.as_ref(),
                 format!("editing of post [{0}](#/post/{0})", id),
             )?;
+            state.settle_upload(principal, content_size(&body, &blobs) + patch.len());
             post.patches.push((post.timestamp, patch));
             post.timestamp = timestamp;
 
@@ -491,10 +578,13 @@ impl Post {
             if current_realm != picked_realm {
                 change_realm(state, id, picked_realm)
             }
-            Ok(())
+            Ok(blobs)
         })?;
 
-        Post::save_blobs(id, blobs).await?;
+        if !blobs.is_empty() {
+            let _call = canisters::open_call(&format!("blobs_storing_for_{}", id))?;
+            Post::save_blobs(id, blobs).await?;
+        }
 
         Ok(())
     }
@@ -515,28 +605,18 @@ impl Post {
             None => return Err("no user found".into()),
         };
 
-        let realm = match parent.and_then(|id| Post::get(state, &id)) {
-            Some(parent) => parent.realm.clone(),
-            None => match picked_realm {
-                Some(value) if value.to_lowercase() == CONFIG.name.to_lowercase() => None,
-                value => value,
-            },
+        let realm = match parent {
+            Some(id) => Post::get(state, &id)
+                .ok_or("the post you're replying to doesn't exist")?
+                .realm
+                .clone(),
+            None => realm_id(picked_realm),
         };
         if let Some(realm_id) = &realm {
             if parent.is_none() && !user.realms.contains(realm_id) {
                 return Err(format!("not a member of the realm {}", realm_id));
             }
-            if let Some(realm) = state.realms.get(realm_id) {
-                let whitelist = &realm.whitelist;
-                if !whitelist.is_empty() && !whitelist.contains(&user.id)
-                    || whitelist.is_empty() && !user.get_filter().passes(&realm.filter)
-                {
-                    return Err(format!(
-                        "{} realm is gated and you are not allowed to post to this realm",
-                        realm_id
-                    ));
-                }
-            }
+            check_realm_gate(state, user, realm_id)?;
         }
 
         // Check if the direct parent comment's author has blocked the commenter
@@ -576,15 +656,16 @@ impl Post {
             realm.clone(),
             (user_balance / token::base()).min(CONFIG.post_heat_token_balance_cap) as u32,
         );
-        let external_image_count = count_external_images(&post.body);
         let costs = post.costs(state, blobs.len())
-            + external_image_count as Credits * CONFIG.external_image_cost;
+            + paid_images(external_images(&post.body).iter()) * CONFIG.external_image_cost;
         post.valid(blobs)?;
         // Check this before charging or indexing anything: errors don't roll back the state.
-        if let Some(Extension::Repost(post_id)) = post.extension.as_ref() {
-            if Post::get(state, post_id).is_none() {
+        match post.extension.as_ref() {
+            Some(Extension::Poll(poll)) => poll.validate()?,
+            Some(Extension::Repost(post_id)) if Post::get(state, post_id).is_none() => {
                 return Err("reposted post not found".into());
             }
+            _ => {}
         }
         let future_id = state.next_post_id;
         let is_comment = parent.is_some();
@@ -598,9 +679,12 @@ impl Post {
                 CONFIG.max_posts_per_day
             });
 
-        if excess_factor > 0 {
-            let excess_penalty = CONFIG.excess_penalty * excess_factor as Credits
-                + blobs.len() as Credits * CONFIG.excess_penalty * excess_factor as Credits;
+        let excess_penalty =
+            CONFIG.excess_penalty * excess_factor as Credits * (1 + blobs.len() as Credits);
+        if user.credits() < costs + excess_penalty {
+            return Err("not enough credits".into());
+        }
+        if excess_penalty > 0 {
             state.charge_in_realm(
                 user_id,
                 excess_penalty,
@@ -739,6 +823,28 @@ impl Post {
         result
     }
 
+    /// Works like `mutate`, but archived posts stay in the cold memory. Has to be used for all changes
+    /// that are free for users, so that nobody can bring the whole archive back to the hot memory.
+    pub fn mutate_in_place<T, F>(state: &mut State, post_id: &PostId, f: F) -> Result<T, String>
+    where
+        F: FnOnce(&mut Post) -> Result<T, String>,
+    {
+        let archived = !state.posts.contains_key(post_id);
+        let mut post = Post::take(state, post_id)?;
+        let result = f(&mut post);
+        // We'd damage the backup if we wrote to the stable memory now.
+        if archived && !state.backup_exists {
+            state
+                .memory
+                .posts
+                .insert(*post_id, post)
+                .expect("couldn't archive post");
+        } else {
+            Post::save(state, post);
+        }
+        result
+    }
+
     fn save(state: &mut State, post: Post) {
         if state.posts.insert(post.id, post).is_some() {
             panic!("no post should exist")
@@ -754,6 +860,20 @@ impl Post {
                 .map(|id| filters.realms.contains(id))
                 .unwrap_or_default()
     }
+}
+
+/// Returns the number of bytes the user sent us for this content.
+pub fn content_size(body: &str, blobs: &[(String, Blob)]) -> usize {
+    body.len() + blobs.iter().map(|(_, blob)| blob.len()).sum::<usize>()
+}
+
+/// The id becomes a part of a URL.
+pub fn valid_blob(id: &str, blob: &Blob) -> bool {
+    !id.is_empty()
+        && id.len() <= 8
+        && id.chars().all(|c| c.is_ascii_alphanumeric())
+        && !blob.is_empty()
+        && blob.len() <= CONFIG.max_blob_size_bytes
 }
 
 // Moves a configured number of posts from hot to cold memory.
@@ -798,6 +918,28 @@ pub fn archive_cold_posts(state: &mut State, max_posts_in_heap: usize) -> Result
         state.posts.len(),
         performance_counter(0) / 1000000000
     ));
+    Ok(())
+}
+
+// The name of the app stands for no realm.
+fn realm_id(picked_realm: Option<RealmId>) -> Option<RealmId> {
+    picked_realm.filter(|name| name.to_lowercase() != CONFIG.name.to_lowercase())
+}
+
+// Checks if the realm lets the user add posts to it.
+fn check_realm_gate(state: &State, user: &User, realm_id: &RealmId) -> Result<(), String> {
+    let Some(realm) = state.realms.get(realm_id) else {
+        return Ok(());
+    };
+    let whitelist = &realm.whitelist;
+    if !whitelist.is_empty() && !whitelist.contains(&user.id)
+        || whitelist.is_empty() && !user.get_filter().passes(&realm.filter)
+    {
+        return Err(format!(
+            "{} realm is gated and you are not allowed to post to this realm",
+            realm_id
+        ));
+    }
     Ok(())
 }
 
@@ -1011,6 +1153,365 @@ mod tests {
             assert!(poll.weighted_by_karma.is_empty());
             assert!(poll.weighted_by_tokens.is_empty());
         });
+    }
+
+    fn poll(options: Vec<String>, deadline: u64) -> Option<Extension> {
+        Some(Extension::Poll(Poll {
+            options,
+            deadline,
+            ..Default::default()
+        }))
+    }
+
+    #[test]
+    fn test_poll_rules() {
+        STATE.with(|cell| cell.replace(Default::default()));
+        mutate(|state| {
+            create_user(state, pr(0));
+            let mut create = |options: &[&str], deadline| {
+                let options = options.iter().map(|option| option.to_string()).collect();
+                let extension = poll(options, deadline);
+                Post::create(state, "x".into(), &[], pr(0), 0, None, None, extension)
+            };
+            let many = (0..21).map(|n| n.to_string()).collect::<Vec<_>>();
+            let many = many
+                .iter()
+                .map(|option| option.as_str())
+                .collect::<Vec<_>>();
+
+            assert_eq!(create(&["A", "B"], 24), Ok(0));
+            assert_eq!(create(&many[..20], 7 * 24), Ok(1));
+            for options in [&many, &vec![], &vec!["A"]] {
+                assert_eq!(
+                    create(options, 24),
+                    Err("a poll needs between 2 and 20 options".into())
+                );
+            }
+            assert_eq!(
+                create(&["A", " "], 24),
+                Err("poll options can't be empty".into())
+            );
+            for deadline in [0, 23, 7 * 24 + 1, u64::MAX] {
+                assert_eq!(
+                    create(&["A", "B"], deadline),
+                    Err("a poll has to be open between 1 and 7 days".into())
+                );
+            }
+        });
+    }
+
+    #[test]
+    fn test_stored_polls_with_invalid_deadlines() {
+        STATE.with(|cell| cell.replace(Default::default()));
+        mutate(|state| {
+            create_user(state, pr(0));
+            create_user(state, pr(1));
+            let options = vec!["A".to_string(), "B".to_string()];
+            let id = Post::create(
+                state,
+                "poll".into(),
+                &[],
+                pr(0),
+                0,
+                None,
+                None,
+                poll(options.clone(), 24),
+            )
+            .unwrap();
+            Post::mutate(state, &id, |post| {
+                post.timestamp = 10 * WEEK;
+                post.extension = poll(options, u64::MAX);
+                Ok(())
+            })
+            .unwrap();
+
+            let now = 11 * WEEK;
+            assert_eq!(state.vote_on_poll(pr(1), now, id, 0, false), Ok(()));
+            assert_eq!(state.vote_on_poll(pr(1), now, id, 1, false), Ok(()));
+            assert_eq!(Post::conclude_poll(state, &id, now), Ok(false));
+        });
+    }
+
+    #[test]
+    fn test_free_changes_keep_posts_archived() {
+        STATE.with(|cell| cell.replace(Default::default()));
+        mutate(|state| {
+            state.memory.init_test_api();
+            create_user(state, pr(0));
+            let voter = create_user(state, pr(1));
+            for i in 0..4 {
+                let options = vec!["A".into(), "B".into()];
+                let body = format!("test {}", i);
+                Post::create(state, body, &[], pr(0), i, None, None, poll(options, 24)).unwrap();
+            }
+            archive_cold_posts(state, 2).unwrap();
+            let archived = |state: &State| (state.posts.len(), state.memory.posts.len());
+            assert_eq!(archived(state), (2, 2));
+
+            assert_eq!(state.vote_on_poll(pr(1), 0, 0, 1, false), Ok(()));
+            assert_eq!(
+                state.vote_on_poll(pr(1), 0, 0, 7, false),
+                Err("invalid vote".into())
+            );
+            let following =
+                Post::mutate_in_place(state, &0, |post| Ok(post.toggle_following(voter)));
+            assert_eq!(following, Ok(true));
+            assert_eq!(Post::conclude_poll(state, &0, 0), Ok(false));
+            assert_eq!(archived(state), (2, 2));
+
+            let post = Post::get(state, &0).unwrap();
+            assert!(post.archived);
+            assert_eq!(post.body, "test 0");
+            assert!(post.watchers.contains(&voter));
+            let Some(Extension::Poll(poll)) = &post.extension else {
+                panic!("no poll");
+            };
+            assert!(poll.votes[&1].contains(&voter));
+
+            // Hot posts stay hot
+            Post::mutate_in_place(state, &3, |post| Ok(post.toggle_following(voter))).unwrap();
+            assert_eq!(archived(state), (2, 2));
+            assert!(Post::get(state, &3).unwrap().watchers.contains(&voter));
+
+            // Writing to the stable memory would damage the backup
+            state.backup_exists = true;
+            Post::mutate_in_place(state, &0, |post| Ok(post.toggle_following(voter))).unwrap();
+            assert_eq!(archived(state), (3, 1));
+            assert!(!Post::get(state, &0).unwrap().watchers.contains(&voter));
+
+            assert!(Post::mutate_in_place(state, &99, |_| Ok(())).is_err());
+            assert!(state.vote_on_poll(pr(1), 0, 99, 1, false).is_err());
+        });
+    }
+
+    async fn edit(
+        id: PostId,
+        body: &str,
+        blobs: Vec<(String, Blob)>,
+        realm: Option<&str>,
+    ) -> Result<(), String> {
+        Post::edit(
+            id,
+            body.into(),
+            blobs,
+            "patch".into(),
+            realm.map(|id| id.into()),
+            pr(0),
+            0,
+        )
+        .await
+    }
+
+    #[actix_rt::test]
+    async fn test_editing() {
+        STATE.with(|cell| cell.replace(Default::default()));
+        let image = |id: &str| (id.to_string(), ByteBuf::from(vec![1; 10]));
+        let (user_id, post_id) = mutate(|state| {
+            let user_id = create_user(state, pr(0));
+            let body = "![](https://example.com/1.png)".to_string();
+            let id = Post::create(state, body, &[], pr(0), 0, None, None, None).unwrap();
+            // Saved images have keys containing the bucket id
+            Post::mutate(state, &id, |post| {
+                post.files.insert("abc@aaaaa-aa".into(), (0, 10));
+                Ok(())
+            })
+            .unwrap();
+            (user_id, id)
+        });
+        let credits = || read(|state| state.users[&user_id].credits());
+
+        // Already stored images are neither charged nor stored again. Otherwise, this test would
+        // fail, because it would call another canister.
+        let before = credits();
+        edit(
+            post_id,
+            "![](/blob/abc)",
+            vec![image("abc"), image("abc")],
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(credits(), before - CONFIG.post_cost);
+
+        // External images are charged if they are new
+        let body = "![](https://example.com/2.png) ![](https://media.tenor.com/3.gif)";
+        let before = credits();
+        edit(post_id, body, vec![], None).await.unwrap();
+        assert_eq!(
+            credits(),
+            before - CONFIG.post_cost - CONFIG.external_image_cost
+        );
+        let before = credits();
+        edit(post_id, &format!("{} test", body), vec![], None)
+            .await
+            .unwrap();
+        assert_eq!(credits(), before - CONFIG.post_cost);
+
+        assert_eq!(
+            edit(post_id, "test", vec![image("a/b")], None).await,
+            Err("invalid blobs".into())
+        );
+
+        mutate(|state| {
+            let versions = vec!["a".into(); 4];
+            state.delete_post(pr(0), post_id, versions).unwrap();
+        });
+        let before = credits();
+        assert_eq!(
+            edit(post_id, "I'm back", vec![], None).await,
+            Err("post deleted".into())
+        );
+        assert_eq!(credits(), before);
+        read(|state| assert_eq!(Post::get(state, &post_id).unwrap().body, ""));
+    }
+
+    #[actix_rt::test]
+    async fn test_moving_posts_into_gated_realms() {
+        STATE.with(|cell| cell.replace(Default::default()));
+        let (post_id, comment_id) = mutate(|state| {
+            create_user(state, pr(0));
+            let owner = create_user(state, pr(1));
+            for (name, whitelist) in [("OPEN", vec![]), ("CLOSED", vec![owner])] {
+                let realm = Realm {
+                    whitelist: whitelist.into_iter().collect(),
+                    ..Default::default()
+                };
+                state.realms.insert(name.into(), realm);
+            }
+            let post_id =
+                Post::create(state, "post".into(), &[], pr(1), 0, None, None, None).unwrap();
+            let comment_id = Post::create(
+                state,
+                "comment".into(),
+                &[],
+                pr(0),
+                0,
+                Some(post_id),
+                None,
+                None,
+            )
+            .unwrap();
+            let post_id =
+                Post::create(state, "post".into(), &[], pr(0), 0, None, None, None).unwrap();
+            assert!(state.toggle_realm_membership(pr(0), "OPEN".into()));
+            (post_id, comment_id)
+        });
+        let realm = |id| read(|state| Post::get(state, &id).unwrap().realm.clone());
+
+        // Not a member
+        assert_eq!(
+            edit(post_id, "test", vec![], Some("CLOSED")).await,
+            Err("you're not in the realm".into())
+        );
+        // A member, but not on the whitelist
+        mutate(|state| {
+            let user = state.principal_to_user_mut(pr(0)).unwrap();
+            user.realms.push("CLOSED".into());
+            user.realms.push("MISSING".into());
+        });
+        assert_eq!(
+            edit(post_id, "test", vec![], Some("CLOSED")).await,
+            Err("CLOSED realm is gated and you are not allowed to post to this realm".into())
+        );
+        assert_eq!(
+            edit(post_id, "test", vec![], Some("MISSING")).await,
+            Err("you're not in the realm".into())
+        );
+        assert_eq!(realm(post_id), None);
+
+        edit(post_id, "test", vec![], Some("OPEN")).await.unwrap();
+        assert_eq!(realm(post_id), Some("OPEN".into()));
+
+        // The realm can become gated later, but changes of existing posts are still possible
+        mutate(|state| state.realms.get_mut("OPEN").unwrap().whitelist = [1].into());
+        edit(post_id, "test 2", vec![], Some("OPEN")).await.unwrap();
+        edit(post_id, "test 3", vec![], None).await.unwrap();
+        assert_eq!(realm(post_id), None);
+
+        // Comments stay where the discussion is
+        edit(comment_id, "test", vec![], Some("OPEN"))
+            .await
+            .unwrap();
+        assert_eq!(realm(comment_id), None);
+
+        // Proposals stay in the DAO realm
+        mutate(|state| {
+            let dao_realm = Some(CONFIG.dao_realm.to_string());
+            Post::mutate(state, &post_id, |post| {
+                post.extension = Some(Extension::Proposal(0));
+                post.realm.clone_from(&dao_realm);
+                Ok(())
+            })
+            .unwrap();
+        });
+        edit(post_id, "test 4", vec![], None).await.unwrap();
+        assert_eq!(realm(post_id).as_deref(), Some(CONFIG.dao_realm));
+    }
+
+    #[test]
+    fn test_external_images() {
+        let urls = |body| external_images(body).into_iter().collect::<Vec<_>>();
+
+        assert!(urls("").is_empty());
+        assert!(urls("[link](https://example.com)").is_empty());
+        assert!(urls("![](/blob/abc) ![broken] ![](blob:abc) ![](").is_empty());
+        assert!(urls("![](data:image/png;base64,abc) ![](ftp://example.com)").is_empty());
+
+        for body in [
+            "![](https://example.com/a.png)",
+            "![800x600, 20kb](https://example.com/a.png)",
+            "![a](  https://example.com/a.png )",
+            "![a](<https://example.com/a.png>)",
+            "![a]( <https://example.com/a.png> \"title\")",
+            "![a](https://example.com/a.png \"title\")",
+            "![a](https://example.com/a.png 'title')",
+            "![a](\nhttps://example.com/a.png\n)",
+            "![a](https://example.com/a.png",
+            "[![a](https://example.com/a.png)](https://example.com)",
+            "![[a]](https://example.com/a.png)",
+            "![](https://example.com/a.png)![](https://example.com/a.png)",
+        ] {
+            assert_eq!(urls(body), ["https://example.com/a.png"], "{}", body);
+        }
+        assert_eq!(
+            urls("![](https://example.com/a(1).png)(2)"),
+            ["https://example.com/a(1).png"]
+        );
+        assert_eq!(
+            urls("![](HTTPS://example.com/a) ![](/blob/b) ![](http://example.com/c)"),
+            ["HTTPS://example.com/a", "http://example.com/c"]
+        );
+
+        let costs = |body: &str| paid_images(external_images(body).iter());
+        assert_eq!(costs("![](https://tenor.com/a.gif)"), 0);
+        assert_eq!(costs("![](https://media.TENOR.com/a.gif)"), 0);
+        assert_eq!(costs("![](https://media1.tenor.com)"), 0);
+        for url in [
+            "https://example.com/tenor.com",
+            "https://example.com/?tenor.com",
+            "https://example.com?.tenor.com/",
+            "https://example.com#.tenor.com/",
+            "https://example.com\\.tenor.com/",
+            "https://tenor.com@example.com/",
+            "https://tenor.com:80@example.com/",
+            "https://tenor.com.example.com/",
+            "https://nottenor.com/a.gif",
+            "https:///example.com/.tenor.com",
+        ] {
+            assert_eq!(costs(&format!("![]({})", url)), 1, "{}", url);
+        }
+        assert_eq!(
+            costs("![](https://example.com/1) ![](https://example.com/2) ![](https://a.tenor.com)"),
+            2
+        );
+    }
+
+    #[test]
+    fn test_unique_blobs() {
+        let blob = |id: &str, byte| (id.to_string(), ByteBuf::from(vec![byte; 3]));
+        let blobs = unique_blobs(vec![blob("a", 1), blob("b", 2), blob("a", 3)]);
+        assert_eq!(blobs, [blob("a", 1), blob("b", 2)]);
+        assert_eq!(content_size("яя", &blobs), 10);
     }
 
     #[test]

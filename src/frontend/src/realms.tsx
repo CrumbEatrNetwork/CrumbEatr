@@ -16,7 +16,7 @@ import {
 } from "./common";
 import { Content } from "./content";
 import { Close } from "./icons";
-import { getTheme, setRealmUI } from "./theme";
+import { getTheme, parseTheme, setRealmUI } from "./theme";
 import { Realm, Theme, UserFilter, UserId } from "./types";
 
 export const RealmForm = ({ existingName }: { existingName?: string }) => {
@@ -69,7 +69,7 @@ export const RealmForm = ({ existingName }: { existingName?: string }) => {
         const realm: Realm = result[0];
         if (existingName) setName(existingName);
         setRealm(realm);
-        if (realm.theme) setTheme(JSON.parse(realm.theme));
+        setTheme(parseTheme(realm.theme));
         setWhitelistString(realm.whitelist.map((id) => users[id]).join(", "));
         setControllersString(
             realm.controllers.map((id) => users[id]).join(", "),
@@ -222,7 +222,7 @@ export const RealmForm = ({ existingName }: { existingName?: string }) => {
                         value={adult_content.toString()}
                         className="bottom_spaced"
                         onChange={(e) => {
-                            realm.adult_content = Boolean(e.target.value);
+                            realm.adult_content = e.target.value == "true";
                             setRealm({ ...realm });
                         }}
                     >
@@ -336,8 +336,8 @@ export const RealmForm = ({ existingName }: { existingName?: string }) => {
                                     className="left_half_spaced"
                                     htmlFor="own_theme"
                                 >
-                                    Non-controversial users (without reports and
-                                    many downvotes)
+                                    Non-controversial users (without negative
+                                    rewards or recently confirmed reports)
                                 </label>
                             </div>
                         </div>
@@ -564,6 +564,11 @@ export const RealmHeader = ({ name }: { name: string }) => {
 
     const colors = realmColors(name);
     const user = window.user;
+    // The settings of the DAO realm are fixed and its controllers are the arbiters.
+    const editable =
+        user &&
+        realm.controllers.includes(user.id) &&
+        name != window.backendCache.config.dao_realm;
     return (
         <>
             <HeadBar
@@ -617,7 +622,7 @@ export const RealmHeader = ({ name }: { name: string }) => {
                     {userList(realm.controllers)}
                     {user && (
                         <div className="row_container top_spaced flex_ended">
-                            {realm.controllers.includes(user.id) && (
+                            {editable && (
                                 <button
                                     className="right_half_spaced"
                                     onClick={() => {
@@ -862,7 +867,7 @@ const Restrictions = ({ realm }: { realm: Realm }) => {
     const { age_days, safe, balance, num_followers } = realm.filter;
     if (safe)
         restrictions.push(
-            <>Users without reports and positive rewards balance.</>,
+            <>Users without negative rewards or recently confirmed reports.</>,
         );
     if (num_followers > 0)
         restrictions.push(<>Minimal number of followers: {num_followers}</>);

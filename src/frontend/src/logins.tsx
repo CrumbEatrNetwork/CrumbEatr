@@ -5,10 +5,17 @@ import {
     ICP_LEDGER_ID,
     bigScreen,
     hash,
+    hex,
     popUp,
 } from "./common";
 import { Infinity, Incognito, Ticket } from "./icons";
-import { Ed25519KeyIdentity } from "@dfinity/identity";
+import {
+    AuthClientStorage,
+    IdbStorage,
+    KEY_STORAGE_DELEGATION,
+    KEY_STORAGE_KEY,
+} from "@dfinity/auth-client";
+import { DelegationIdentity, Ed25519KeyIdentity } from "@dfinity/identity";
 import { II_URL, II_DERIVATION_URL, MAINNET_MODE, CANISTER_ID } from "./env";
 import { ApiGenerator } from "./api";
 
@@ -105,10 +112,75 @@ export const authMethods = [
     ...(passwordMethod ? [passwordMethod] : []),
 ];
 
-export const logout = () => {
-    location.href = "/";
-    localStorage.clear();
-    window.authClient.logout();
+// All tabs share the stored login. It consists of a key and the delegation that was created for it.
+// Every tab without a login creates its own key, but only the last one stays in the storage. Hence, a
+// tab has to store its key again if someone signs in: no other key works with the new delegation.
+export const loginStorage = (): AuthClientStorage => {
+    const storage = new IdbStorage();
+    let key: any = null;
+    return {
+        get: async (name) => {
+            const value = await storage.get<any>(name);
+            if (name == KEY_STORAGE_KEY) key = value;
+            return value;
+        },
+        set: async (name, value) => {
+            if (name == KEY_STORAGE_KEY) key = value;
+            if (name == KEY_STORAGE_DELEGATION && key)
+                await storage.set(KEY_STORAGE_KEY, key);
+            await storage.set<any>(name, value);
+        },
+        remove: (name) => storage.remove(name),
+    };
+};
+
+// This value changes on every logout, so that all other open tabs notice it.
+const LAST_LOGOUT_KEY = "LAST_LOGOUT";
+
+export const logout = async () => {
+    // The password login of the development mode
+    localStorage.removeItem("IDENTITY");
+    try {
+        await window.authClient.logout();
+    } finally {
+        // The other tabs reload as soon as they notice this, so the login has to be deleted already.
+        localStorage.clear();
+        localStorage.setItem(LAST_LOGOUT_KEY, Date.now().toString());
+        location.href = "/";
+    }
+};
+
+const getDelegations = () => {
+    const identity = window.authClient.getIdentity() as DelegationIdentity;
+    return identity.getDelegation ? identity.getDelegation().delegations : [];
+};
+
+// Makes sure that no tab stays signed in after the login has expired or after a logout in another
+// tab. It's enough to reload the page: expired and deleted logins are not used anymore.
+export const watchSession = () => {
+    const lastLogout = localStorage.getItem(LAST_LOGOUT_KEY);
+    const expired = () =>
+        getDelegations().some(
+            ({ delegation }) =>
+                Number(delegation.expiration / BigInt(1000000)) <= Date.now(),
+        );
+    const check = () => {
+        if (localStorage.getItem(LAST_LOGOUT_KEY) != lastLogout || expired())
+            location.reload();
+    };
+    setInterval(check, 60000);
+    window.addEventListener("storage", check);
+    // Timers are paused while the tab is in the background.
+    window.addEventListener("pageshow", check);
+    document.addEventListener("visibilitychange", check);
+};
+
+// Returns the key that Internet Identity uses for this user. The canister needs it to make sure that
+// new users have signed in with Internet Identity.
+export const getPublicKey = () => {
+    if (getDelegations().length == 0) return "";
+    const identity = window.authClient.getIdentity() as DelegationIdentity;
+    return hex(Array.from(new Uint8Array(identity.getPublicKey().toDer())));
 };
 
 export const LoginMasks = ({

@@ -1,8 +1,9 @@
 use super::MINUTE;
 use crate::*;
 use base64::{engine::general_purpose, Engine as _};
-use candid::{CandidType, Deserialize, Principal};
+use candid::{utils::decode_one_with_config, CandidType, Deserialize, Principal};
 use serde::Serialize;
+use std::convert::TryFrom;
 
 type Timestamp = u64;
 
@@ -324,14 +325,9 @@ pub fn icrc1_minting_account() -> Option<Account> {
     Some(account(Principal::anonymous()))
 }
 
-pub fn icrc1_balance_of(mut account: Account) -> u128 {
-    if account
-        .subaccount
-        .as_ref()
-        .map(|val| val.iter().all(|b| b == &0))
-        .unwrap_or(true)
-    {
-        account.subaccount = None
+pub fn icrc1_balance_of(account: Account) -> u128 {
+    let Ok(account) = normalize(account) else {
+        return 0;
     };
     read(|state| state.balances.get(&account).copied().unwrap_or_default() as u128)
 }
@@ -393,8 +389,14 @@ pub fn icrc2_approve(mut args: ApproveArgs) -> Result<u128, ApproveError> {
 }
 
 pub fn icrc2_allowance(args: AllowanceArgs) -> Allowance {
+    let (Ok(account), Ok(spender)) = (normalize(args.account), normalize(args.spender)) else {
+        return Allowance {
+            allowance: 0,
+            expires_at: None,
+        };
+    };
     read(|state| {
-        let allowance_key = (args.account, args.spender);
+        let allowance_key = (account, spender);
         match state.allowances.get(&allowance_key) {
             Some(allowance_data) => {
                 // Check if allowance is expired
@@ -445,9 +447,10 @@ pub fn icrc21_canister_call_consent_message(
     request: Icrc21ConsentMessageRequest,
 ) -> Icrc21ConsentMessageResponse {
     let method = request.method.as_str();
+    let config = access::decoder_config();
 
     match method {
-        "icrc1_transfer" => match candid::decode_one::<TransferArgs>(&request.arg) {
+        "icrc1_transfer" => match decode_one_with_config::<TransferArgs>(&request.arg, &config) {
             Ok(args) => {
                 let amount_display = format_token_amount(args.amount);
                 let to_display = format_account(&args.to);
@@ -472,7 +475,7 @@ pub fn icrc21_canister_call_consent_message(
                 description: "Invalid transfer arguments".to_string(),
             }),
         },
-        "icrc2_approve" => match candid::decode_one::<ApproveArgs>(&request.arg) {
+        "icrc2_approve" => match decode_one_with_config::<ApproveArgs>(&request.arg, &config) {
             Ok(args) => {
                 let amount_display = format_token_amount(args.amount);
                 let spender_display = format_account(&args.spender);
@@ -503,14 +506,15 @@ pub fn icrc21_canister_call_consent_message(
                 description: "Invalid approve arguments".to_string(),
             }),
         },
-        "icrc2_transfer_from" => match candid::decode_one::<TransferFromArgs>(&request.arg) {
-            Ok(args) => {
-                let amount_display = format_token_amount(args.amount);
-                let from_display = format_account(&args.from);
-                let to_display = format_account(&args.to);
-                let fee_display = format_token_amount(args.fee.unwrap_or(icrc1_fee()));
+        "icrc2_transfer_from" => {
+            match decode_one_with_config::<TransferFromArgs>(&request.arg, &config) {
+                Ok(args) => {
+                    let amount_display = format_token_amount(args.amount);
+                    let from_display = format_account(&args.from);
+                    let to_display = format_account(&args.to);
+                    let fee_display = format_token_amount(args.fee.unwrap_or(icrc1_fee()));
 
-                let message = format!(
+                    let message = format!(
                         "Transfer {} {} from account {} to account {} using pre-approved allowance (Fee: {} {})",
                         amount_display,
                         icrc1_symbol(),
@@ -520,16 +524,17 @@ pub fn icrc21_canister_call_consent_message(
                         icrc1_symbol()
                     );
 
-                Icrc21ConsentMessageResponse::Ok(Icrc21ConsentInfo {
-                    consent_message: Icrc21ConsentMessage::GenericDisplayMessage(message),
-                    metadata: request.user_preferences.metadata,
-                })
+                    Icrc21ConsentMessageResponse::Ok(Icrc21ConsentInfo {
+                        consent_message: Icrc21ConsentMessage::GenericDisplayMessage(message),
+                        metadata: request.user_preferences.metadata,
+                    })
+                }
+                Err(_) => Icrc21ConsentMessageResponse::Err(Icrc21Error::GenericError {
+                    error_code: 400,
+                    description: "Invalid transfer_from arguments".to_string(),
+                }),
             }
-            Err(_) => Icrc21ConsentMessageResponse::Err(Icrc21Error::GenericError {
-                error_code: 400,
-                description: "Invalid transfer_from arguments".to_string(),
-            }),
-        },
+        }
         _ => Icrc21ConsentMessageResponse::Err(Icrc21Error::UnsupportedCanisterCall(
             Icrc21ErrorInfo {
                 description: format!("Method '{}' is not supported for consent messages", method),
@@ -593,6 +598,40 @@ fn record_transaction(
         .insert((from, to, amount, created_at_time), (tx_index, now));
 }
 
+/// Checks if the tokens of the given principal can be moved.
+fn check_sender(state: &State, owner: Principal, now: u64) -> Result<(), GenericError> {
+    // A voter's balance is counted in open proposals and emergency release votes, so it must not
+    // move until those are resolved.
+    if state.voted_on_pending_proposal(owner) {
+        return Err(GenericError {
+            error_code: 1,
+            message: "transfers locked: a vote on a pending proposal detected".into(),
+        });
+    }
+
+    // Block transfers from frozen accounts
+    if state
+        .principal_to_user_or_cold_wallet(owner)
+        .map(|user| user.frozen())
+        .unwrap_or(false)
+    {
+        return Err(GenericError {
+            error_code: 6,
+            message: "transfers frozen: a report of this account was confirmed".into(),
+        });
+    }
+
+    if let Some(user) = state.principal_to_user(owner) {
+        user.check_probation(now, "send tokens")
+            .map_err(|message| GenericError {
+                error_code: 9,
+                message,
+            })?;
+    }
+
+    Ok(())
+}
+
 pub fn transfer(
     state: &mut State,
     now: u64,
@@ -601,7 +640,7 @@ pub fn transfer(
 ) -> Result<u128, TransferError> {
     let TransferArgs {
         from_subaccount,
-        mut to,
+        to,
         amount,
         created_at_time,
         fee,
@@ -612,6 +651,19 @@ pub fn transfer(
     // Handle zero amount transfers (Kong compatibility)
     if amount == 0 {
         return Ok(0); // Return success with block_id = 0
+    }
+
+    let from = normalize(Account {
+        owner,
+        subaccount: from_subaccount,
+    })
+    .map_err(TransferError::GenericError)?;
+    let to = normalize(to).map_err(TransferError::GenericError)?;
+    if from.owner == Principal::anonymous() && to.owner == Principal::anonymous() {
+        return Err(TransferError::GenericError(GenericError {
+            error_code: 8,
+            message: "tokens can't be minted to the minting account".into(),
+        }));
     }
 
     // Check rate limit (exempts minting account)
@@ -633,24 +685,7 @@ pub fn transfer(
         }));
     }
 
-    if state.voted_on_pending_proposal(owner) {
-        return Err(TransferError::GenericError(GenericError {
-            error_code: 1,
-            message: "transfers locked: a vote on a pending proposal detected".to_string(),
-        }));
-    }
-
-    // Block transfers from controversial users (frozen accounts)
-    if state
-        .principal_to_user_or_cold_wallet(owner)
-        .map(|user| user.controversial())
-        .unwrap_or(false)
-    {
-        return Err(TransferError::GenericError(GenericError {
-            error_code: 6,
-            message: "transfers frozen: account under review".to_string(),
-        }));
-    }
+    check_sender(state, owner, now).map_err(TransferError::GenericError)?;
 
     if memo.as_ref().map(|bytes| bytes.len()) > Some(32) {
         return Err(TransferError::GenericError(GenericError {
@@ -670,35 +705,24 @@ pub fn transfer(
         }));
     }
 
-    let subaccount = if from_subaccount
-        .as_ref()
-        .map(|val| val.iter().all(|b| b == &0))
-        .unwrap_or(true)
-    {
-        None
-    } else {
-        from_subaccount
-    };
-
-    if to
-        .subaccount
-        .as_ref()
-        .map(|val| val.len() == 32 && val.iter().all(|b| b == &0))
-        .unwrap_or_default()
-    {
-        to.subaccount = None;
-    }
-
-    let from = Account { owner, subaccount };
-
-    // Check for duplicate transaction
-    if let Some(duplicate_tx) = check_duplicate(state, &from, &to, amount, effective_time) {
-        return Err(TransferError::Duplicate(Duplicate {
-            duplicate_of: duplicate_tx,
-        }));
+    // Check for duplicate transaction. New tokens are only minted by our own code, which has no
+    // reason to repeat a transaction: two proposals can pay the same amount to the same person.
+    if from.owner != Principal::anonymous() {
+        if let Some(duplicate_tx) = check_duplicate(state, &from, &to, amount, effective_time) {
+            return Err(TransferError::Duplicate(Duplicate {
+                duplicate_of: duplicate_tx,
+            }));
+        }
     }
 
     let balance = state.balances.get(&from).copied().unwrap_or_default();
+    // We store smaller numbers than allowed by the standard. Nobody can have such a balance, but
+    // without this check we'd transfer only a part of the amount.
+    let Ok(amount) = Token::try_from(amount) else {
+        return Err(TransferError::InsufficientFunds(InsufficientFunds {
+            balance: balance as u128,
+        }));
+    };
     if from.owner != Principal::anonymous() && balance == 0 {
         return Err(TransferError::InsufficientFunds(InsufficientFunds {
             balance: 0,
@@ -706,7 +730,7 @@ pub fn transfer(
     }
     let effective_fee = fee.unwrap_or(icrc1_fee()) as Token;
     if from.owner != Principal::anonymous() {
-        let effective_amount = (amount as Token).saturating_add(effective_fee);
+        let effective_amount = amount.saturating_add(effective_fee);
         if balance < effective_amount {
             return Err(TransferError::InsufficientFunds(InsufficientFunds {
                 balance: balance as u128,
@@ -722,7 +746,7 @@ pub fn transfer(
     }
     if to.owner != Principal::anonymous() {
         let recipient_balance = state.balances.remove(&to).unwrap_or_default();
-        let updated_balance = recipient_balance.saturating_add(amount as Token);
+        let updated_balance = recipient_balance.saturating_add(amount);
         state.balances.insert(to.clone(), updated_balance);
         update_user_balance(state, &to, updated_balance as Token);
     }
@@ -739,7 +763,7 @@ pub fn transfer(
         timestamp: now,
         from: from.clone(),
         to: to.clone(),
-        amount: amount as Token,
+        amount,
         fee: effective_fee,
         memo,
         kind: Some(tx_kind),
@@ -748,9 +772,34 @@ pub fn transfer(
     let tx_index = state.ledger.len().saturating_sub(1) as u128;
 
     // Record transaction for deduplication
-    record_transaction(state, from, to, amount, effective_time, tx_index, now);
+    record_transaction(
+        state,
+        from,
+        to,
+        amount as u128,
+        effective_time,
+        tx_index,
+        now,
+    );
 
     Ok(tx_index)
+}
+
+/// Returns the account in the only form it's stored with. The default subaccount can be specified
+/// in multiple ways and all others must have 32 bytes. Without it, tokens could end up on accounts
+/// nobody can use.
+fn normalize(mut account: Account) -> Result<Account, GenericError> {
+    if let Some(subaccount) = &account.subaccount {
+        if subaccount.len() <= 32 && subaccount.iter().all(|byte| byte == &0) {
+            account.subaccount = None;
+        } else if subaccount.len() != 32 {
+            return Err(GenericError {
+                error_code: 7,
+                message: "subaccounts must have 32 bytes".into(),
+            });
+        }
+    }
+    Ok(account)
 }
 
 fn update_user_balance(state: &mut State, account: &Account, balance: Token) {
@@ -790,6 +839,15 @@ pub fn approve(
         created_at_time,
     } = args;
 
+    let from_account = normalize(Account {
+        owner,
+        subaccount: from_subaccount,
+    })
+    .map_err(ApproveError::GenericError)?;
+    let spender = normalize(spender).map_err(ApproveError::GenericError)?;
+    // Some wallets approve the largest possible amount. The standard allows to cap it.
+    let amount = Token::try_from(amount).unwrap_or(Token::MAX);
+
     // Check rate limit (exempts minting account)
     if check_rate_limit(state, owner, now).is_err() {
         return Err(ApproveError::TemporarilyUnavailable);
@@ -821,24 +879,16 @@ pub fn approve(
         }));
     }
 
-    // Normalize subaccounts
-    let subaccount = if from_subaccount
-        .as_ref()
-        .map(|val| val.iter().all(|b| b == &0))
-        .unwrap_or(true)
-    {
-        None
-    } else {
-        from_subaccount
-    };
-
-    let from_account = Account { owner, subaccount };
     let allowance_key = (from_account.clone(), spender.clone());
 
     // Check for duplicate approval
-    if let Some(duplicate_tx) =
-        check_duplicate(state, &from_account, &spender, amount, effective_time)
-    {
+    if let Some(duplicate_tx) = check_duplicate(
+        state,
+        &from_account,
+        &spender,
+        amount as u128,
+        effective_time,
+    ) {
         return Err(ApproveError::Duplicate(Duplicate {
             duplicate_of: duplicate_tx,
         }));
@@ -894,7 +944,7 @@ pub fn approve(
 
     // Set or update the allowance
     let allowance_data = AllowanceData {
-        allowance: amount as Token,
+        allowance: amount,
         expires_at,
     };
     state.allowances.insert(allowance_key, allowance_data);
@@ -903,8 +953,8 @@ pub fn approve(
     state.ledger.push(Transaction {
         timestamp: now,
         from: from_account.clone(),
-        to: spender.clone(),     // For approve, the "to" is the spender
-        amount: amount as Token, // This is the allowance amount
+        to: spender.clone(), // For approve, the "to" is the spender
+        amount,              // This is the allowance amount
         fee: effective_fee,
         memo,
         kind: Some(TransactionKind::Approve), // Mark as approve!
@@ -917,7 +967,7 @@ pub fn approve(
         state,
         from_account,
         spender,
-        amount,
+        amount as u128,
         effective_time,
         tx_index,
         now,
@@ -950,6 +1000,14 @@ pub fn transfer_from(
         }));
     }
 
+    let from = normalize(from).map_err(TransferFromError::GenericError)?;
+    let to = normalize(to).map_err(TransferFromError::GenericError)?;
+    let spender_account = normalize(Account {
+        owner: spender,
+        subaccount: spender_subaccount,
+    })
+    .map_err(TransferFromError::GenericError)?;
+
     // Check rate limit (exempts minting account)
     if check_rate_limit(state, spender, now).is_err() {
         return Err(TransferFromError::TemporarilyUnavailable);
@@ -966,26 +1024,7 @@ pub fn transfer_from(
         }));
     }
 
-    // Same lock as in transfer(): a voter's balance is counted in open proposals
-    // and emergency release votes, so it must not move until those are resolved.
-    if state.voted_on_pending_proposal(from.owner) {
-        return Err(TransferFromError::GenericError(GenericError {
-            error_code: 1,
-            message: "transfers locked: a vote on a pending proposal detected".to_string(),
-        }));
-    }
-
-    // Block transfers from controversial users' accounts (frozen accounts)
-    if state
-        .principal_to_user_or_cold_wallet(from.owner)
-        .map(|user| user.controversial())
-        .unwrap_or(false)
-    {
-        return Err(TransferFromError::GenericError(GenericError {
-            error_code: 6,
-            message: "transfers frozen: account under review".to_string(),
-        }));
-    }
+    check_sender(state, from.owner, now).map_err(TransferFromError::GenericError)?;
 
     // Check for duplicate transaction
     if let Some(duplicate_tx) = check_duplicate(state, &from, &to, amount, effective_time) {
@@ -1002,21 +1041,6 @@ pub fn transfer_from(
         }));
     }
 
-    // Normalize spender subaccount
-    let spender_subaccount = if spender_subaccount
-        .as_ref()
-        .map(|val| val.iter().all(|b| b == &0))
-        .unwrap_or(true)
-    {
-        None
-    } else {
-        spender_subaccount
-    };
-
-    let spender_account = Account {
-        owner: spender,
-        subaccount: spender_subaccount,
-    };
     let allowance_key = (from.clone(), spender_account);
 
     // Check allowance and get its value without holding a mutable reference
@@ -1040,16 +1064,20 @@ pub fn transfer_from(
     };
 
     let effective_fee = fee.unwrap_or(icrc1_fee()) as Token;
-    let total_needed = (amount as Token) + effective_fee;
-
-    // Check if allowance is sufficient
-    if current_allowance < total_needed {
-        return Err(TransferFromError::InsufficientAllowance(
-            InsufficientAllowance {
-                allowance: current_allowance as u128,
-            },
-        ));
-    }
+    let (amount, total_needed) = match Token::try_from(amount)
+        .ok()
+        .and_then(|amount| Some((amount, amount.checked_add(effective_fee)?)))
+    {
+        // Check if allowance is sufficient
+        Some((amount, total_needed)) if total_needed <= current_allowance => (amount, total_needed),
+        _ => {
+            return Err(TransferFromError::InsufficientAllowance(
+                InsufficientAllowance {
+                    allowance: current_allowance as u128,
+                },
+            ))
+        }
+    };
 
     // Check if the "from" account has sufficient balance
     let from_balance = state.balances.get(&from).copied().unwrap_or_default();
@@ -1068,10 +1096,14 @@ pub fn transfer_from(
     }
     update_user_balance(state, &from, new_from_balance);
 
-    let to_balance = state.balances.get(&to).copied().unwrap_or_default();
-    let new_to_balance = to_balance.saturating_add(amount as Token);
-    state.balances.insert(to.clone(), new_to_balance);
-    update_user_balance(state, &to, new_to_balance);
+    // Tokens sent to the minting account are burned, same as in `transfer`.
+    let burn = to.owner == Principal::anonymous();
+    if !burn {
+        let to_balance = state.balances.get(&to).copied().unwrap_or_default();
+        let new_to_balance = to_balance.saturating_add(amount);
+        state.balances.insert(to.clone(), new_to_balance);
+        update_user_balance(state, &to, new_to_balance);
+    }
 
     // Update allowance - now we can safely get mutable reference
     let new_allowance = current_allowance.saturating_sub(total_needed);
@@ -1086,16 +1118,28 @@ pub fn transfer_from(
         timestamp: now,
         from: from.clone(),
         to: to.clone(),
-        amount: amount as Token,
+        amount,
         fee: effective_fee,
         memo,
-        kind: Some(TransactionKind::TransferFrom),
+        kind: Some(if burn {
+            TransactionKind::Burn
+        } else {
+            TransactionKind::TransferFrom
+        }),
     });
 
     let tx_index = state.ledger.len().saturating_sub(1) as u128;
 
     // Record transaction for deduplication
-    record_transaction(state, from, to, amount, effective_time, tx_index, now);
+    record_transaction(
+        state,
+        from,
+        to,
+        amount as u128,
+        effective_time,
+        tx_index,
+        now,
+    );
 
     Ok(tx_index)
 }
@@ -1702,7 +1746,10 @@ pub fn prune_old_rate_limit_records(state: &mut State, now: u64) {
 
 #[cfg(test)]
 mod tests {
-    use crate::env::proposals::{Proposal, Status};
+    use crate::env::{
+        proposals::{Proposal, Status},
+        HOUR,
+    };
 
     use super::*;
 
@@ -1722,6 +1769,7 @@ mod tests {
         env::tests::insert_balance(&mut state, attacker, 1000);
         env::tests::insert_balance(&mut state, victim, 190);
         env::tests::insert_balance(&mut state, cold, 50);
+        state.expect_cold_wallet(victim, cold).unwrap();
         state.link_cold_wallet(cold, victim_id).unwrap();
 
         let user = state.users.get(&victim_id).unwrap();
@@ -1779,6 +1827,352 @@ mod tests {
         )
         .unwrap();
         assert_eq!(state.users.get(&victim_id).unwrap().balance, 200);
+    }
+
+    fn transfer_args(to: Account, amount: u128) -> TransferArgs {
+        TransferArgs {
+            from_subaccount: None,
+            to,
+            amount,
+            fee: Some(1),
+            memo: None,
+            created_at_time: None,
+        }
+    }
+
+    fn approve_args(spender: Account, amount: u128) -> ApproveArgs {
+        ApproveArgs {
+            from_subaccount: None,
+            spender,
+            amount,
+            expected_allowance: None,
+            expires_at: None,
+            fee: Some(1),
+            memo: None,
+            created_at_time: None,
+        }
+    }
+
+    fn transfer_from_args(from: Account, to: Account, amount: u128) -> TransferFromArgs {
+        TransferFromArgs {
+            spender_subaccount: None,
+            from,
+            to,
+            amount,
+            fee: Some(1),
+            memo: None,
+            created_at_time: None,
+        }
+    }
+
+    fn sub(owner: Principal, subaccount: &[u8]) -> Account {
+        Account {
+            owner,
+            subaccount: Some(subaccount.to_vec()),
+        }
+    }
+
+    // All balances are recomputed from the ledger on every upgrade. The result has to be the same.
+    fn assert_consistent(state: &State) {
+        let mut balances = balances_from_ledger(&state.ledger).unwrap();
+        balances.retain(|_, balance| *balance > 0);
+        assert_eq!(balances.len(), state.balances.len());
+        for (account, balance) in &state.balances {
+            assert_eq!(balances.get(account), Some(balance));
+        }
+    }
+
+    #[test]
+    fn test_subaccounts() {
+        let state = &mut State::default();
+        env::tests::insert_balance(state, pr(0), 1000);
+        let supply = |state: &State| state.balances.values().sum::<Token>();
+
+        // Other spellings of the default subaccount
+        for (i, subaccount) in [&[][..], &[0; 1], &[0; 31], &[0; 32]].iter().enumerate() {
+            let now = (i as u64 + 1) * HOUR;
+            let mut args = transfer_args(sub(pr(1), subaccount), 10);
+            args.from_subaccount = Some(subaccount.to_vec());
+            transfer(state, now, pr(0), args).unwrap();
+
+            let mut args = approve_args(sub(pr(2), subaccount), 21);
+            args.from_subaccount = Some(subaccount.to_vec());
+            approve(state, now, pr(0), args).unwrap();
+            assert_eq!(state.allowances.len(), 1);
+            let mut args = transfer_from_args(sub(pr(0), subaccount), sub(pr(1), subaccount), 20);
+            args.spender_subaccount = Some(subaccount.to_vec());
+            transfer_from(state, now, pr(2), args).unwrap();
+            assert!(state.allowances.is_empty());
+        }
+        assert_eq!(state.balances.len(), 2);
+        assert_eq!(state.balances[&account(pr(1))], 4 * 30);
+        assert_eq!(state.balances[&account(pr(0))], 1000 - 4 * 33);
+
+        // Everything else has to have 32 bytes
+        let balances = state.balances.clone();
+        let error = || GenericError {
+            error_code: 7,
+            message: "subaccounts must have 32 bytes".into(),
+        };
+        for subaccount in [&[1][..], &[1; 31], &[1; 33], &[0; 33], &[0; 100_000]] {
+            let wrong = || sub(pr(1), subaccount);
+            let subaccount = || Some(subaccount.to_vec());
+            let now = 10 * HOUR;
+
+            let expected = Err(TransferError::GenericError(error()));
+            assert_eq!(
+                transfer(state, now, pr(0), transfer_args(wrong(), 10)),
+                expected
+            );
+            let mut args = transfer_args(account(pr(1)), 10);
+            args.from_subaccount = subaccount();
+            assert_eq!(transfer(state, now, pr(0), args), expected);
+
+            let expected = Err(ApproveError::GenericError(error()));
+            assert_eq!(
+                approve(state, now, pr(0), approve_args(wrong(), 10)),
+                expected
+            );
+            let mut args = approve_args(account(pr(1)), 10);
+            args.from_subaccount = subaccount();
+            assert_eq!(approve(state, now, pr(0), args), expected);
+
+            let expected = Err(TransferFromError::GenericError(error()));
+            let args = transfer_from_args(wrong(), account(pr(1)), 10);
+            assert_eq!(transfer_from(state, now, pr(0), args), expected);
+            let args = transfer_from_args(account(pr(0)), wrong(), 10);
+            assert_eq!(transfer_from(state, now, pr(0), args), expected);
+            let mut args = transfer_from_args(account(pr(0)), account(pr(1)), 10);
+            args.spender_subaccount = subaccount();
+            assert_eq!(transfer_from(state, now, pr(0), args), expected);
+        }
+        assert!(state.balances == balances);
+        assert!(state.allowances.is_empty());
+
+        // Real subaccounts still work
+        let savings = sub(pr(1), &[7; 32]);
+        transfer(state, HOUR, pr(0), transfer_args(savings.clone(), 100)).unwrap();
+        assert_eq!(state.balances[&savings], 100);
+        let mut args = transfer_args(account(pr(0)), 99);
+        args.from_subaccount.clone_from(&savings.subaccount);
+        transfer(state, HOUR, pr(1), args).unwrap();
+        assert!(!state.balances.contains_key(&savings));
+        assert_consistent(state);
+        assert!(supply(state) < 1000);
+    }
+
+    #[test]
+    fn test_huge_amounts() {
+        let state = &mut State::default();
+        env::tests::insert_balance(state, pr(0), 1000);
+        let balances = state.balances.clone();
+
+        for amount in [
+            1000,
+            Token::MAX as u128,
+            Token::MAX as u128 + 1,
+            // The lower 64 bits would be affordable
+            Token::MAX as u128 + 101,
+            (7 << 64) + 100,
+            u128::MAX,
+        ] {
+            assert_eq!(
+                transfer(state, HOUR, pr(0), transfer_args(account(pr(1)), amount)),
+                Err(TransferError::InsufficientFunds(InsufficientFunds {
+                    balance: 1000
+                }))
+            );
+        }
+        assert!(state.balances == balances);
+        let transactions = state.ledger.len();
+
+        // "Infinite" approvals are capped, but can't be used for more than the account has
+        for amount in [Token::MAX as u128 + 101, u128::MAX] {
+            approve(
+                state,
+                HOUR + amount as u64 % 7,
+                pr(0),
+                approve_args(account(pr(1)), amount),
+            )
+            .unwrap();
+            let key = (account(pr(0)), account(pr(1)));
+            assert_eq!(state.allowances[&key].allowance, Token::MAX);
+        }
+        assert_eq!(state.ledger.len(), transactions + 2);
+        for amount in [
+            Token::MAX as u128,
+            Token::MAX as u128 + 1,
+            Token::MAX as u128 + 101,
+            u128::MAX,
+        ] {
+            let args = transfer_from_args(account(pr(0)), account(pr(2)), amount);
+            assert_eq!(
+                transfer_from(state, HOUR, pr(1), args),
+                Err(TransferFromError::InsufficientAllowance(
+                    InsufficientAllowance {
+                        allowance: Token::MAX as u128
+                    }
+                ))
+            );
+        }
+        let args = transfer_from_args(account(pr(0)), account(pr(2)), 998);
+        assert_eq!(
+            transfer_from(state, HOUR, pr(1), args),
+            Err(TransferFromError::InsufficientFunds(InsufficientFunds {
+                balance: 998
+            }))
+        );
+        let args = transfer_from_args(account(pr(0)), account(pr(2)), 997);
+        transfer_from(state, HOUR, pr(1), args).unwrap();
+        assert_eq!(state.balances[&account(pr(2))], 997);
+        assert_eq!(state.balances.len(), 1);
+        assert_consistent(state);
+    }
+
+    #[test]
+    fn test_burning() {
+        let state = &mut State::default();
+        env::tests::insert_balance(state, pr(0), 1000);
+        approve(state, HOUR, pr(0), approve_args(account(pr(1)), 500)).unwrap();
+
+        for to in [
+            icrc1_minting_account().unwrap(),
+            sub(Principal::anonymous(), &[7; 32]),
+        ] {
+            transfer(state, HOUR, pr(0), transfer_args(to.clone(), 100)).unwrap();
+            let args = transfer_from_args(account(pr(0)), to, 100);
+            transfer_from(state, HOUR + 1, pr(1), args).unwrap();
+        }
+        assert_eq!(state.balances.len(), 1);
+        assert_eq!(state.balances[&account(pr(0))], 1000 - 1 - 4 * 101);
+        assert_consistent(state);
+
+        state.minting_mode = true;
+        mint(state, account(Principal::anonymous()), 1000);
+        state.minting_mode = false;
+        assert_eq!(state.balances.len(), 1);
+        assert_consistent(state);
+    }
+
+    #[test]
+    fn test_consent_messages() {
+        #[derive(CandidType)]
+        struct ExtendedArgs {
+            from_subaccount: Option<Subaccount>,
+            to: Account,
+            amount: u128,
+            fee: Option<u128>,
+            memo: Option<Memo>,
+            created_at_time: Option<u64>,
+            // Not known to us
+            extra: Vec<()>,
+        }
+        let response = |extra: usize| {
+            let args = ExtendedArgs {
+                from_subaccount: None,
+                to: account(pr(1)),
+                amount: 10_u128.pow(icrc1_decimals() as u32),
+                fee: None,
+                memo: Some(vec![7; 32]),
+                created_at_time: None,
+                extra: vec![(); extra],
+            };
+            let arg = candid::encode_one(args).unwrap();
+            assert!(arg.len() < 200);
+            icrc21_canister_call_consent_message(Icrc21ConsentMessageRequest {
+                method: "icrc1_transfer".into(),
+                arg,
+                user_preferences: Icrc21ConsentMessageSpec {
+                    metadata: Icrc21ConsentMessageMetadata {
+                        language: "en".into(),
+                        utc_offset_minutes: None,
+                    },
+                    device_spec: None,
+                },
+            })
+        };
+        let Icrc21ConsentMessageResponse::Ok(info) = response(10) else {
+            panic!("no consent message")
+        };
+        let Icrc21ConsentMessage::GenericDisplayMessage(message) = info.consent_message else {
+            panic!("wrong kind of message")
+        };
+        assert!(message.starts_with("Transfer 1 "), "{}", message);
+        // Skipping that many values would take too long
+        assert!(matches!(
+            response(1_000_000),
+            Icrc21ConsentMessageResponse::Err(_)
+        ));
+    }
+
+    #[test]
+    fn test_ledger_replay() {
+        // A simple pseudo random number generator is enough for this purpose
+        let mut seed: u64 = 42;
+        let mut random = |max: u64| {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 33) % max
+        };
+        let state = &mut State::default();
+        let mut successful = [0; 4];
+        for i in 0..20_000 {
+            let now = i * MINUTE;
+            let mut random_account = || Account {
+                // The first one is the minting account
+                owner: match random(5) {
+                    0 => Principal::anonymous(),
+                    n => pr(n as u8),
+                },
+                subaccount: match random(6) {
+                    0 => Some(vec![]),
+                    1 => Some(vec![0; 32]),
+                    2 => Some(vec![1; 32]),
+                    3 => Some(vec![1; random(40) as usize]),
+                    _ => None,
+                },
+            };
+            let (from, to, spender) = (random_account(), random_account(), random_account());
+            let amount = match random(20) {
+                0 => u128::MAX,
+                1 => Token::MAX as u128 + random(1000) as u128,
+                _ => random(1000) as u128,
+            };
+            let action = random(4) as usize;
+            let done = match action {
+                0 => {
+                    let transactions = state.ledger.len();
+                    state.minting_mode = true;
+                    mint(state, to, amount.min(1000) as Token);
+                    state.minting_mode = false;
+                    state.ledger.len() > transactions
+                }
+                _ if from.owner == Principal::anonymous() => false,
+                1 => {
+                    let mut args = transfer_args(to, amount);
+                    args.from_subaccount = from.subaccount;
+                    transfer(state, now, from.owner, args).is_ok()
+                }
+                2 => {
+                    let mut args = approve_args(spender, amount);
+                    args.from_subaccount = from.subaccount;
+                    approve(state, now, from.owner, args).is_ok()
+                }
+                _ => {
+                    let mut args = transfer_from_args(from, to, amount);
+                    args.spender_subaccount = spender.subaccount;
+                    transfer_from(state, now, spender.owner, args).is_ok()
+                }
+            };
+            successful[action] += done as usize;
+        }
+        assert!(successful.iter().all(|n| *n > 500), "{:?}", successful);
+        assert!(state
+            .balances
+            .keys()
+            .all(|account| account.owner != Principal::anonymous()));
+        assert_consistent(state);
     }
 
     #[test]

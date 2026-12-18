@@ -1,12 +1,25 @@
 import * as React from "react";
-import { bigScreen, CopyToClipboard, HeadBar, Loading } from "./common";
+import {
+    bigScreen,
+    CopyToClipboard,
+    HeadBar,
+    Loading,
+    timeAgo,
+} from "./common";
 import { Credits } from "./icons";
 
 export const Invites = () => {
-    const [credits, setCredits] = React.useState(
-        window.backendCache.config.min_credits_for_inviting,
-    );
-    const [invites, setInvites] = React.useState<[string, number][]>([]);
+    const {
+        name,
+        min_credits_for_inviting,
+        max_invites_per_week,
+        invite_expiration_days,
+        probation_days,
+    } = window.backendCache.config;
+    const [credits, setCredits] = React.useState(min_credits_for_inviting);
+    const [invites, setInvites] = React.useState<
+        [string, number, bigint | null][]
+    >([]);
     const [busy, setBusy] = React.useState(false);
 
     const loadInvites = async () => {
@@ -24,24 +37,30 @@ export const Invites = () => {
                 <h2>Create an invite</h2>
                 <ul>
                     <li>
-                        You can invite new users to{" "}
-                        {window.backendCache.config.name} by creating invites
+                        You can invite new users to {name} by creating invites
                         for them.
                     </li>
                     <li>
-                        Every invite is a funded by at least{" "}
-                        <code>
-                            {
-                                window.backendCache.config
-                                    .min_credits_for_inviting
-                            }
-                        </code>{" "}
-                        credits: you will be charged once the invite is used.
+                        Every invite contains at least{" "}
+                        <code>{min_credits_for_inviting}</code> credits. They
+                        are taken from your balance when you create the invite,
+                        and the new user starts with them.
                     </li>
                     <li>
-                        The invite will not work if your invite budget or credit
-                        balance drops below the amount attached to the invite.
+                        An invite can be used once within{" "}
+                        <code>{invite_expiration_days}</code> days. If nobody
+                        uses it, you get the credits back.
                     </li>
+                    <li>
+                        You can invite up to <code>{max_invites_per_week}</code>{" "}
+                        people per week.
+                    </li>
+                    {probation_days > 0 && (
+                        <li>
+                            New accounts can't invite others during their first{" "}
+                            <code>{probation_days}</code> days.
+                        </li>
+                    )}
                     <li>Invites are not cancelable.</li>
                 </ul>
                 <div className="vcentered">
@@ -62,9 +81,14 @@ export const Invites = () => {
                                     "create_invite",
                                     credits,
                                 );
-                                if ("Err" in result)
-                                    alert(`Failed: ${result.Err}`);
-                                else loadInvites();
+                                if (!result || "Err" in result)
+                                    alert(
+                                        `Failed: ${result?.Err || "please try again"}`,
+                                    );
+                                else {
+                                    await loadInvites();
+                                    await window.reloadUser();
+                                }
                                 setBusy(false);
                             }}
                         >
@@ -82,11 +106,12 @@ export const Invites = () => {
                                     <Credits />
                                 </th>
                                 <th align="right">CODE</th>
+                                <th align="right">EXPIRES</th>
                                 <th align="right">URL</th>
                             </tr>
                         </thead>
                         <tbody>
-                            {invites.map(([code, credits]) => (
+                            {invites.map(([code, credits, expiration]) => (
                                 <tr key={code}>
                                     <td align="right">
                                         <code>{credits}</code>
@@ -95,6 +120,11 @@ export const Invites = () => {
                                         <CopyToClipboard
                                             value={code.toUpperCase()}
                                         />
+                                    </td>
+                                    <td align="right">
+                                        {expiration
+                                            ? timeAgo(expiration, true)
+                                            : ""}
                                     </td>
                                     <td align="right">
                                         <CopyToClipboard

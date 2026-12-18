@@ -91,6 +91,15 @@ pub fn load() {
     );
 
     add_asset(
+        &["/favicon.svg"],
+        vec![
+            ("Content-Type".to_string(), "image/svg+xml".to_string()),
+            ("Cache-Control".to_string(), "public".to_string()),
+        ],
+        include_bytes!("../../dist/frontend/favicon.svg").to_vec(),
+    );
+
+    add_asset(
         &["/_/raw/apple-touch-icon.png"],
         vec![
             ("Content-Type".to_string(), "image/png".to_string()),
@@ -137,6 +146,12 @@ pub fn load() {
     );
 
     let domains = Vec::from(CONFIG.domains);
+    // Every website listed here can get the same identities as our frontend. So the staging
+    // frontend must never be in the list of a production build.
+    #[allow(unused_mut)]
+    let mut alternative_origins = domains.clone();
+    #[cfg(feature = "staging")]
+    alternative_origins.push(CONFIG.staging);
     add_asset(
         &["/.well-known/ii-alternative-origins"],
         vec![
@@ -145,10 +160,9 @@ pub fn load() {
         ],
         format!(
             "{{\"alternativeOrigins\": [ {} ]}}",
-            domains
+            alternative_origins
                 .iter()
-                .chain(std::iter::once(&CONFIG.staging))
-                .map(|domain| format!("\"https://{}\"", &domain))
+                .map(|domain| format!("\"https://{}\"", domain))
                 .collect::<Vec<_>>()
                 .join(",")
         )
@@ -245,4 +259,22 @@ fn certificate_header(path: &str) -> (String, String) {
             general_purpose::STANDARD.encode(cbor_bytes)
         ),
     )
+}
+
+#[test]
+fn test_assets() {
+    load();
+
+    // Every page visit requests it, so it has to be served by a query.
+    let (headers, _) = asset("/favicon.svg").unwrap();
+    assert_eq!(headers[0].1, "image/svg+xml");
+
+    let (_, origins) = asset("/.well-known/ii-alternative-origins").unwrap();
+    let origins: serde_json::Value = serde_json::from_slice(&origins).unwrap();
+    let origins = origins["alternativeOrigins"].as_array().unwrap();
+    assert!(!origins.is_empty());
+    assert_eq!(
+        origins.contains(&format!("https://{}", CONFIG.staging).into()),
+        cfg!(feature = "staging")
+    );
 }
