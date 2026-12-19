@@ -25,7 +25,12 @@ fn create_test_user(
             WasmResult::Reject(err) => unreachable!("{}", err),
         },
         Err(err) => {
-            if err.code == ErrorCode::CanisterMethodNotFound {
+            // Production builds don't have this method, and inspect_message refuses unknown
+            // methods before the call can fail with "method not found".
+            if matches!(
+                err.code,
+                ErrorCode::CanisterMethodNotFound | ErrorCode::CanisterRejectedMessage
+            ) {
                 return None;
             }
             unreachable!("{}", err);
