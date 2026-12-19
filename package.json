@@ -36,7 +36,7 @@
         "typescript": "5.8.3",
         "webpack": "^5.96.1",
         "webpack-cli": "5.1.4",
-        "webpack-dev-server": "^5.2.1"
+        "webpack-dev-server": "^6.4.1"
     },
     "browserslist": [
         "last 2 chrome version",
