@@ -65,6 +65,7 @@ export const PostView = ({
     focused,
     highlighted = [],
     level = 0,
+    linksOnly,
 }: {
     id: PostId;
     data?: Post;
@@ -79,6 +80,8 @@ export const PostView = ({
     focused?: boolean;
     highlighted?: PostId[];
     level?: number;
+    // For posts shown to people who didn't ask for them, see `Content`.
+    linksOnly?: boolean;
 }) => {
     const [post, setPost] = React.useState(data);
     const [body, setBody] = React.useState("");
@@ -336,6 +339,7 @@ export const PostView = ({
                             collapse={!expanded}
                             primeMode={isRoot(post) && !repost}
                             urls={urls}
+                            linksOnly={linksOnly}
                         />
                     </article>
                 )}
@@ -357,6 +361,7 @@ export const PostView = ({
                         repost={true}
                         isFeedItem={isFeedItem}
                         classNameArg="post_extension repost"
+                        linksOnly={linksOnly}
                     />
                 )}
                 {showExtension && "Proposal" in post.extension && (

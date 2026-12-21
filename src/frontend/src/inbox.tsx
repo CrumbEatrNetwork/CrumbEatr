@@ -93,6 +93,8 @@ export const Inbox = () => {
                     <PostView
                         id={id}
                         isFeedItem={true}
+                        // Anybody can make a post show up here, with a mention for example.
+                        linksOnly={true}
                         highlighted={
                             "WatchedPostEntries" in message
                                 ? message.WatchedPostEntries[1]

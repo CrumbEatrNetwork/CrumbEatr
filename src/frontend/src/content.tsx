@@ -81,7 +81,8 @@ export const Content = ({
     collapse?: boolean;
     preview?: boolean;
     // For texts shown to people who didn't ask for them: nothing is loaded from other servers
-    // without a click, so nobody can use them to find out IP addresses.
+    // without a click, so nobody can use them to find out IP addresses. Pictures of other servers
+    // are shown by themselves only in posts, where they are counted and paid for.
     linksOnly?: boolean;
     primeMode?: boolean;
     classNameArg?: string;
@@ -96,7 +97,7 @@ export const Content = ({
                     components={
                         {
                             a: linkRenderer(preview || linksOnly),
-                            ...(linksOnly && { img: imageLink(true) }),
+                            img: OutsideImage,
                         } as unknown as any
                     }
                     children={value}
@@ -126,7 +127,7 @@ export const Content = ({
     }
 
     return React.useMemo(() => {
-        const images = externalImages(body).map(normalizeUrl);
+        const images = linksOnly ? [] : externalImages(body).map(normalizeUrl);
         return (
             <>
                 {markdownizer(
@@ -136,6 +137,7 @@ export const Content = ({
                     blogTitle,
                     preview,
                     className,
+                    linksOnly,
                 )}
                 {shortened &&
                     (collapse ? (
@@ -147,11 +149,13 @@ export const Content = ({
                             images,
                             undefined,
                             preview,
+                            undefined,
+                            linksOnly,
                         )
                     ))}
             </>
         );
-    }, [value, extValue, urls, collapse]);
+    }, [value, extValue, urls, collapse, linksOnly]);
 };
 
 // The markdown parser removes escapes from URLs and encodes special characters.
@@ -272,6 +276,34 @@ const imageLink =
     ({ src, alt }: any) =>
         linkRenderer(preview)({ href: src || "", children: alt || "image" });
 
+// A picture from another server is loaded only after a click: its server sees the IP address of
+// everybody who loads it.
+const OutsideImage = ({ src, alt }: any) => {
+    const [open, setOpen] = React.useState(false);
+    let url;
+    try {
+        url = new URL(src, location.href);
+    } catch (_) {
+        return null;
+    }
+    if (!src) return null;
+    if (open || url.origin == location.origin)
+        return <img src={src} alt={alt} />;
+    return (
+        <span
+            data-meta="skipClicks"
+            className="outside_image"
+            onClick={(event) => {
+                // Inside of a poll option, the click would select the option too.
+                event.preventDefault();
+                setOpen(true);
+            }}
+        >
+            LOAD PICTURE <small dir="ltr">[{url.host}]</small>
+        </span>
+    );
+};
+
 const markdownizer = (
     value: string,
     urls: { [id: string]: string },
@@ -279,6 +311,7 @@ const markdownizer = (
     blogTitle?: BlogTitle,
     preview?: boolean,
     className?: string,
+    linksOnly?: boolean,
 ) => {
     // There are more ways to write an image in markdown than the backend knows. Nobody has paid for
     // those, so they are displayed as links.
@@ -321,7 +354,7 @@ const markdownizer = (
                             </>
                         );
                     },
-                    a: linkRenderer(preview),
+                    a: linkRenderer(preview || linksOnly),
                     p: ({ node, children, ...props }) => {
                         if (Array.isArray(children)) {
                             const pics = children.filter(isPic).length;
@@ -349,7 +382,11 @@ const markdownizer = (
                     },
                     img: ({ node, ...props }: any) => {
                         if (!isShown(props.src || ""))
-                            return imageLink(preview)(props);
+                            return linksOnly ? (
+                                <OutsideImage src={props.src} alt={props.alt} />
+                            ) : (
+                                imageLink(preview)(props)
+                            );
                         let srcUrl;
                         let id: string = props.src;
                         let internal = false;

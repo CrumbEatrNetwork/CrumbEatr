@@ -22,7 +22,7 @@ use invoices::Invoices;
 use serde::{Deserialize, Serialize};
 use serde_bytes::ByteBuf;
 use sha2::{Digest, Sha256};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use user::{Draft, User, UserId};
@@ -377,6 +377,11 @@ pub struct State {
     // Users who withdrew their ICP while an approved release was waiting for its installation.
     #[serde(skip)]
     pub withdrawals_before_release: BTreeSet<UserId>,
+}
+
+thread_local! {
+    // The chores that were started and didn't come to an end yet.
+    static UNFINISHED_CHORES: RefCell<Vec<&'static str>> = Default::default();
 }
 
 #[derive(Default, Deserialize, Serialize)]
@@ -2423,6 +2428,16 @@ impl State {
         State::install_release_soon();
     }
 
+    /// Reports the chores of the last run that never came to an end. Chores that panic lose their
+    /// own log entries, and their timestamp is updated already, so nobody would notice otherwise.
+    fn report_unfinished_chores(logger: &mut Logger) {
+        for chores in UNFINISHED_CHORES.take() {
+            logger.error(format!(
+                "The last {chores} chores didn't finish: one of the routines failed and the ones after it were skipped."
+            ));
+        }
+    }
+
     pub async fn chores(now: u64) {
         // This should always be the first operation executed in the chores routine so
         // that the upgrades are never blocked by a panic in any other routine.
@@ -2438,6 +2453,8 @@ impl State {
             return;
         };
 
+        mutate(|state| State::report_unfinished_chores(&mut state.logger));
+
         let (last_hourly_chores, last_daily_chores, last_weekly_chores) = read(|state| {
             (
                 state.last_hourly_chores,
@@ -2451,20 +2468,29 @@ impl State {
         // not keep the other routines from running.
         if last_weekly_chores + WEEK < now {
             mutate(|state| state.last_weekly_chores += WEEK);
+            UNFINISHED_CHORES.with_borrow_mut(|unfinished| unfinished.push("weekly"));
             canisters::commit().await;
             State::weekly_chores(now).await;
+            UNFINISHED_CHORES
+                .with_borrow_mut(|unfinished| unfinished.retain(|name| *name != "weekly"));
         }
 
         if last_daily_chores + DAY < now {
             mutate(|state| state.last_daily_chores += DAY);
+            UNFINISHED_CHORES.with_borrow_mut(|unfinished| unfinished.push("daily"));
             canisters::commit().await;
             State::daily_chores(now).await;
+            UNFINISHED_CHORES
+                .with_borrow_mut(|unfinished| unfinished.retain(|name| *name != "daily"));
         }
 
         if last_hourly_chores + HOUR < now {
             mutate(|state| state.last_hourly_chores += HOUR);
+            UNFINISHED_CHORES.with_borrow_mut(|unfinished| unfinished.push("hourly"));
             canisters::commit().await;
             State::hourly_chores(now).await;
+            UNFINISHED_CHORES
+                .with_borrow_mut(|unfinished| unfinished.retain(|name| *name != "hourly"));
         }
 
         // The daily chores could have approved a release.
@@ -3951,6 +3977,26 @@ pub(crate) mod tests {
             assert_eq!(voters.len(), 1);
             assert_eq!(*voters.get(&1).unwrap(), (2 << 2) * 10000);
         })
+    }
+
+    #[test]
+    fn test_unfinished_chores() {
+        let mut logger = Logger::default();
+        State::report_unfinished_chores(&mut logger);
+        assert!(logger.events.is_empty());
+
+        // The daily chores came to an end, the weekly ones didn't.
+        UNFINISHED_CHORES.with_borrow_mut(|unfinished| unfinished.extend(["weekly", "daily"]));
+        UNFINISHED_CHORES.with_borrow_mut(|unfinished| unfinished.retain(|name| *name != "daily"));
+        State::report_unfinished_chores(&mut logger);
+        assert_eq!(logger.events.len(), 1);
+        let errors = &logger.events["ERROR"];
+        assert_eq!(errors.len(), 1);
+        assert!(errors[0].message.contains("weekly chores didn't finish"));
+
+        // They are reported only once.
+        State::report_unfinished_chores(&mut logger);
+        assert_eq!(logger.events["ERROR"].len(), 1);
     }
 
     #[test]

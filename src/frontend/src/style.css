@@ -534,6 +534,16 @@ header {
     background: #1a8cd8;
 }
 
+.outside_image {
+    display: inline-block;
+    padding: 0.3em 0.8em;
+    background: $dark_background;
+    color: $clickable;
+    border-radius: 5px;
+    cursor: pointer;
+    font-size: small;
+}
+
 .tweet-embed iframe {
     width: 100%;
     max-width: 550px;

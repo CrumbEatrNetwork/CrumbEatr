@@ -446,7 +446,17 @@ export const Wallet = () => {
                             alert(`Error: ${invoice_result.Err}`);
                             return;
                         }
-                        const { account, e8s } = invoice_result.Ok;
+                        const { account, e8s, paid } = invoice_result.Ok;
+                        // An earlier payment was still waiting, after a transfer without an
+                        // answer for example: it was just used. Paying again would buy twice.
+                        if (paid) {
+                            await window.reloadUser();
+                            setUser(window.user);
+                            alert(
+                                "Your earlier payment was found and converted to credits. Please check your balance before you mint again.",
+                            );
+                            return;
+                        }
                         const userSubaccount = hex(account);
                         const amount = Number(e8s);
                         const response: any = await window.api.icp_transfer(

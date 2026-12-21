@@ -47,6 +47,8 @@ export const PollView = ({
                 obj[key] > maxVal ? [key, obj[key]] : [maxKey, maxVal],
             [null, 0],
         )[0];
+    // There is no result before the poll is concluded, or if nobody with tokens voted.
+    const winnerByVP = keyWithMaxVal(data.weighted_by_tokens || {});
 
     return (
         <div className="column_container post_extension" data-meta="skipClicks">
@@ -188,12 +190,10 @@ export const PollView = ({
                     )}
                 </span>
             )}
-            {expired && (
+            {expired && winnerByVP != null && (
                 <Content
                     post={false}
-                    value={`RESULT BY VP: **${
-                        data.options[keyWithMaxVal(data.weighted_by_tokens)]
-                    }**`}
+                    value={`RESULT BY VP: **${data.options[winnerByVP]}**`}
                 />
             )}
         </div>

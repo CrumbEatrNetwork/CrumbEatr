@@ -127,6 +127,10 @@ pub async fn random_bytes() -> Result<Vec<u8>, String> {
 }
 
 /// Saves all changes made so far. If the code panics afterwards, only the later changes are undone.
+///
+/// Nothing is saved while the installation of a new version is pending: no outside call may be
+/// started then, because its answer would arrive in the new version. This can only happen to an
+/// operation that was running already when the installation was forced.
 pub async fn commit() {
     // This happens on every `await` of an outside call, so the answer doesn't matter.
     let _ = random_bytes().await;
