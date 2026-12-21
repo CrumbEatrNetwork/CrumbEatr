@@ -4,6 +4,16 @@ use candid::Principal;
 use env::{config::CONFIG, user::User, State, *};
 use ic_cdk::{api::call::reply_raw, caller};
 
+/// Defines the guard of a method with Candid arguments, see `access::candid_guard`. A guard can't ask
+/// which method was called, so every method needs one of its own.
+macro_rules! candid_guard {
+    ($guard:ident, $method:literal) => {
+        fn $guard() -> Result<(), String> {
+            crate::access::candid_guard($method)
+        }
+    };
+}
+
 mod access;
 mod assets;
 #[cfg(feature = "dev")]
@@ -99,9 +109,13 @@ fn inspect_message() {
             argument_size,
         )
     });
-    if accepted
+    if !accepted {
+        return;
+    }
+    let argument = call::arg_data_raw();
+    if access::is_cheap_to_decode(&method, &argument)
         && (argument_size <= access::DEFAULT_ARGUMENT_SIZE
-            || access::can_decode(&method, &call::arg_data_raw()))
+            || access::can_decode(&method, &argument))
     {
         call::accept_message();
     }

@@ -355,6 +355,7 @@ version = "0.1.0"
 dependencies = [
  "actix-rt",
  "base64 0.21.7",
+ "binread",
  "candid",
  "candid_parser",
  "hex",

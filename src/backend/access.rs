@@ -2,16 +2,31 @@
 //!
 //! Every accepted message costs cycles, also if the called method returns an error right away.
 //! Messages refused by `inspect_message` are free. The checks in this module are only there to save
-//! cycles: other canisters and a single malicious node can skip them, so every method still has to
-//! validate its caller and its arguments on its own.
+//! cycles: other canisters and a single malicious node can skip `inspect_message`, so every method
+//! still has to validate its caller and its arguments on its own.
+//!
+//! The methods with Candid arguments repeat the checks in their guard (`candid_guard`), because
+//! their arguments are decoded before the code of the method starts. This is the only place where
+//! calls from other canisters are checked before they get expensive.
 
 use crate::env::{config::CONFIG, post::PostId, Blob, Realm, RealmId, State};
-use candid::{de::DecoderConfig, utils::decode_args_with_config, Principal};
+use binread::BinRead;
+use candid::{
+    binary_parser::Header,
+    de::DecoderConfig,
+    types::{Type, TypeInner},
+    utils::decode_args_with_config,
+    Principal,
+};
 
 const KB: usize = 1024;
 
 /// Enough for all methods that don't transfer any content.
 pub const DEFAULT_ARGUMENT_SIZE: usize = 4 * KB;
+
+/// Enough for every call of the token standards: a transfer with all optional fields takes about
+/// 350 bytes. See `is_cheap_to_decode` for the reason to keep it small.
+const TOKEN_ARGUMENT_SIZE: usize = 2 * KB;
 
 /// Read-only methods. They are free if called as queries, but are not supposed to be executed as
 /// updates, because the canister would have to pay for it.
@@ -113,9 +128,15 @@ const DEV_METHODS: &[&str] = &[
     "weekly_chores",
 ];
 
+/// The methods of the token standards are the only ones that take numbers of arbitrary size.
+fn is_token_method(method: &str) -> bool {
+    method.starts_with("icrc") || method == "get_transactions"
+}
+
 /// Returns the size of the largest argument a method can reasonably get.
 fn max_argument_size(method: &str) -> usize {
     match method {
+        _ if is_token_method(method) => TOKEN_ARGUMENT_SIZE,
         // Only limited by the maximal message size.
         "add_post" | "edit_post" | "propose_release" | "set_emergency_release" => usize::MAX,
         // All versions of the post
@@ -176,6 +197,116 @@ pub fn accepts(
         | "propose_reward" => false,
         _ => user.can_upload(argument_size),
     }
+}
+
+/// A Candid message starts with the definitions of the types it uses. The arguments of our methods
+/// need 8 of them at most, see `test_type_definitions`.
+const MAX_TYPE_DEFINITIONS: u64 = 64;
+
+/// Returns the number of type definitions a Candid message announces: the first number after the
+/// magic bytes, where the decoder reads it too. Everything that is not a plain number below 2^14 is
+/// reported as too many.
+fn type_definitions(argument: &[u8]) -> u64 {
+    match argument.get(4..).unwrap_or_default() {
+        [first, ..] if first & 0x80 == 0 => *first as u64,
+        [first, second, ..] if second & 0x80 == 0 => (first & 0x7f) as u64 | (*second as u64) << 7,
+        _ => u64::MAX,
+    }
+}
+
+/// Tells if a Candid message announces numbers of arbitrary size (`nat` or `int`).
+///
+/// The types are read by the parser of the decoder itself, so both always agree on them. Messages
+/// with a broken header are reported as well: no method can decode them anyway.
+fn announces_big_numbers(argument: &[u8]) -> bool {
+    let Ok(header) = Header::read(&mut std::io::Cursor::new(argument)) else {
+        return true;
+    };
+    let Ok((types, arguments)) = header.to_types() else {
+        return true;
+    };
+    let big = |ty: &Type| matches!(ty.as_ref(), TypeInner::Nat | TypeInner::Int);
+    // A type of the header never contains another one directly: it refers to it by its number.
+    arguments.iter().any(big)
+        || types.0.values().any(|ty| match ty.as_ref() {
+            TypeInner::Opt(ty) | TypeInner::Vec(ty) => big(ty),
+            TypeInner::Record(fields) | TypeInner::Variant(fields) => {
+                fields.iter().any(|field| big(&field.ty))
+            }
+            TypeInner::Func(function) => function.args.iter().chain(&function.rets).any(big),
+            _ => false,
+        })
+}
+
+/// Tells if decoding the argument of a method costs about as much as sending it, at most. Has to
+/// hold for every call that costs cycles.
+///
+/// A method with Candid arguments decodes them before its own code starts and before any limit of
+/// the decoder applies. Two things can make this far more expensive than the message was for its
+/// sender, up to the instruction limit of a call:
+/// - Every type definition takes about 100,000 instructions, for two bytes in the message.
+/// - A number of arbitrary size (`nat` or `int`) takes time proportional to the square of its
+///   length, also if the method doesn't expect it and only skips it. None of our own types uses
+///   such numbers. The token standards do: their methods get small arguments only, see
+///   `TOKEN_ARGUMENT_SIZE`.
+///
+/// Everything else in a message is decoded or skipped for less than the sender paid for it.
+pub fn is_cheap_to_decode(method: &str, argument: &[u8]) -> bool {
+    // The other methods take JSON.
+    if !argument.starts_with(b"DIDL") {
+        return true;
+    }
+    type_definitions(argument) <= MAX_TYPE_DEFINITIONS
+        && (is_token_method(method) || !announces_big_numbers(argument))
+}
+
+/// Decides if a method with Candid arguments runs at all. Such a method decodes its arguments before
+/// its own code starts, and the only thing that runs earlier is this guard. Calls from users were
+/// already checked by `inspect_message`, calls from other canisters never get there, so this is
+/// where they meet the same rules.
+pub fn check_call(
+    state: &State,
+    method: &str,
+    caller: Principal,
+    caller_is_controller: bool,
+    argument: &[u8],
+) -> Result<(), String> {
+    if QUERIES.contains(&method) {
+        return Err("this method can only be called as a query".into());
+    }
+    if accepts(state, method, caller, caller_is_controller, argument.len())
+        && is_cheap_to_decode(method, argument)
+    {
+        Ok(())
+    } else {
+        Err("the caller or the argument is not accepted by this method".into())
+    }
+}
+
+/// The guard of a method exported with the `query` or `update` macro, defined with `candid_guard!`.
+pub fn candid_guard(method: &str) -> Result<(), String> {
+    use ic_cdk::api::{call, in_replicated_execution, is_controller};
+
+    // Plain queries don't cost anything.
+    if !in_replicated_execution() {
+        return Ok(());
+    }
+    let caller = ic_cdk::caller();
+    let checked = crate::read(|state| {
+        check_call(
+            state,
+            method,
+            caller,
+            is_controller(&caller),
+            &call::arg_data_raw(),
+        )
+    });
+    // A refused call leaves nothing behind, like a call the decoder refuses: a trap also takes back
+    // the memory that reading the argument has taken.
+    if let Err(reason) = checked {
+        ic_cdk::trap(&reason);
+    }
+    Ok(())
 }
 
 /// Same limit as in the code generated by the `update` macro.
@@ -264,21 +395,365 @@ mod tests {
             .collect()
     }
 
-    // Returns the names of functions following the given attribute.
-    fn functions_with_attribute(source: &str, attribute: &str) -> Vec<String> {
-        source
-            .split(attribute)
-            .skip(1)
-            .map(|rest| {
-                rest.split("fn ")
-                    .nth(1)
-                    .unwrap()
-                    .split('(')
-                    .next()
-                    .unwrap()
-                    .to_string()
-            })
+    // The methods exported with the `query` and `update` macros of a source file: the name of the
+    // macro and the name of the method. Every one of them has to come with a guard of its own.
+    fn candid_methods(source: &str) -> Vec<(&str, &str)> {
+        let lines: Vec<&str> = source.lines().collect();
+        let compact: String = source.split_whitespace().collect();
+        let mut methods = Vec::new();
+        for (i, line) in lines.iter().enumerate() {
+            let Some(attribute) = line.strip_prefix("#[") else {
+                continue;
+            };
+            let attribute = attribute
+                .trim_start_matches("ic_cdk_macros::")
+                .trim_start_matches("ic_cdk::");
+            let Some(kind) = ["query", "update"].iter().copied().find(|kind| {
+                attribute
+                    .strip_prefix(kind)
+                    .map(|rest| rest.starts_with(']') || rest.starts_with('('))
+                    .unwrap_or_default()
+            }) else {
+                continue;
+            };
+            let method = lines[i..]
+                .iter()
+                .find_map(|line| line.split("fn ").nth(1))
+                .and_then(|rest| rest.split('(').next())
+                .unwrap();
+            assert!(
+                line.ends_with(&format!("{}(guard = \"{}_guard\")]", kind, method)),
+                "{} needs its own guard: {}",
+                method,
+                line
+            );
+            assert!(
+                compact.contains(&format!("candid_guard!({}_guard,\"{}\");", method, method)),
+                "the guard of {} has to be defined for this method",
+                method
+            );
+            methods.push((kind, method));
+        }
+        methods
+    }
+
+    fn candid_queries(source: &str) -> Vec<String> {
+        candid_methods(source)
+            .into_iter()
+            .filter(|(kind, _)| kind == &"query")
+            .map(|(_, method)| method.to_string())
             .collect()
+    }
+
+    #[test]
+    fn test_every_candid_method_has_a_guard() {
+        let methods: Vec<_> = [
+            include_str!("updates.rs"),
+            include_str!("queries.rs"),
+            include_str!("http.rs"),
+            include_str!("dev_helpers.rs"),
+        ]
+        .iter()
+        .flat_map(|source| candid_methods(source))
+        .collect();
+        assert!(methods.len() > 45);
+        // the parser finds the methods
+        for method in [
+            "add_post",
+            "icrc1_transfer",
+            "http_request_update",
+            "backup",
+        ] {
+            assert!(methods.contains(&("update", method)), "{}", method);
+        }
+        for method in ["icrc1_fee", "stable_mem_read", "http_request"] {
+            assert!(methods.contains(&("query", method)), "{}", method);
+        }
+    }
+
+    // The argument of a method with these types, as a client of the canister would encode it.
+    fn post_argument(text: &str) -> Vec<u8> {
+        candid::encode_args((
+            text.to_string(),
+            vec![("id".to_string(), Blob::from(vec![1, 2, 3]))],
+            Some(7 as PostId),
+            None::<RealmId>,
+            None::<Blob>,
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn test_big_numbers() {
+        // everything the site and the token clients send
+        for method in ["add_post", "icrc1_transfer", "react"] {
+            assert!(is_cheap_to_decode(method, &[]));
+            assert!(is_cheap_to_decode(method, b"[1,\"text\"]"));
+            assert!(is_cheap_to_decode(method, b"DID"));
+        }
+        assert!(!announces_big_numbers(&candid::encode_args(()).unwrap()));
+        assert!(!announces_big_numbers(&post_argument("hello")));
+        assert!(!announces_big_numbers(&post_argument(&"DIDL".repeat(1000))));
+        assert!(!announces_big_numbers(
+            &candid::encode_args((Principal::anonymous(), 1u64, -1i64, 1u8, 0.5f64, true)).unwrap()
+        ));
+        assert!(!announces_big_numbers(
+            &candid::encode_one(serde_bytes::ByteBuf::from(vec![0xff; 100_000])).unwrap()
+        ));
+
+        // numbers of arbitrary size, wherever they are
+        use candid::{CandidType, Int, Nat};
+        #[derive(CandidType)]
+        struct Record {
+            name: String,
+            number: Nat,
+        }
+        #[derive(CandidType)]
+        enum Variant {
+            _Text(String),
+            Number(Int),
+        }
+        let nat = || Nat::from(1u8);
+        for argument in [
+            candid::encode_one(nat()).unwrap(),
+            candid::encode_one(Int::from(-1)).unwrap(),
+            candid::encode_args(("text", 1u64, nat())).unwrap(),
+            candid::encode_one(Some(nat())).unwrap(),
+            candid::encode_one(vec![nat()]).unwrap(),
+            candid::encode_one(Vec::<Nat>::new()).unwrap(),
+            candid::encode_one(None::<Vec<Option<Nat>>>).unwrap(),
+            candid::encode_one(Record {
+                name: "name".into(),
+                number: nat(),
+            })
+            .unwrap(),
+            candid::encode_one(vec![Variant::Number(Int::from(1))]).unwrap(),
+            candid::encode_args((post_argument("hello"), 1u8, Some(nat()))).unwrap(),
+            // a number of 200 KB
+            [b"DIDL\x00\x01\x7d".as_slice(), &[0xff; 200_000], &[0x7f]].concat(),
+            // the same type with a longer code
+            b"DIDL\x00\x01\xfd\x7f\x01".to_vec(),
+            // a function that takes such a number
+            b"DIDL\x01\x6a\x01\x7d\x00\x00\x01\x00\x00".to_vec(),
+        ] {
+            assert!(
+                announces_big_numbers(&argument),
+                "{:?}",
+                &argument[..20.min(argument.len())]
+            );
+        }
+
+        // broken headers
+        for argument in [
+            b"DIDL".to_vec(),
+            b"DIDL\x00".to_vec(),
+            b"DIDL\x00\x01".to_vec(),
+            b"DIDL\x01\x6e".to_vec(),
+            b"DIDL\x00\x01\x05".to_vec(),
+            [b"DIDL".as_slice(), &[0xff; 100]].concat(),
+        ] {
+            assert!(announces_big_numbers(&argument), "{:?}", argument);
+        }
+
+        // the methods of the token standards are the only ones that may get them
+        let transfer = candid::encode_one(Record {
+            name: "to".into(),
+            number: nat(),
+        })
+        .unwrap();
+        assert!(is_cheap_to_decode("icrc1_transfer", &transfer));
+        assert!(is_cheap_to_decode("get_transactions", &transfer));
+        for method in ["add_post", "http_request_update", "backup", "prod_release"] {
+            assert!(!is_cheap_to_decode(method, &transfer));
+            assert!(is_cheap_to_decode(method, &post_argument("hello")));
+        }
+    }
+
+    #[test]
+    fn test_type_definitions() {
+        // `count` definitions of an optional empty value and one text as the argument
+        let message = |count: &[u8], definitions: usize| {
+            [
+                b"DIDL",
+                count,
+                &b"\x6e\x7f".repeat(definitions),
+                b"\x01\x71\x01x",
+            ]
+            .concat()
+        };
+        assert_eq!(type_definitions(&candid::encode_args(()).unwrap()), 0);
+        assert_eq!(type_definitions(&post_argument("hello")), 6);
+
+        // the arguments with the most types, with every optional field set
+        use crate::env::token::*;
+        let account = || Account {
+            owner: Principal::anonymous(),
+            subaccount: Some(vec![0; 32]),
+        };
+        let approval = candid::encode_one(ApproveArgs {
+            from_subaccount: Some(vec![0; 32]),
+            spender: account(),
+            amount: 1,
+            expected_allowance: Some(1),
+            expires_at: Some(1),
+            fee: Some(1),
+            memo: Some(vec![0; 32]),
+            created_at_time: Some(1),
+        })
+        .unwrap();
+        let pull = candid::encode_one(TransferFromArgs {
+            spender_subaccount: Some(vec![0; 32]),
+            from: account(),
+            to: account(),
+            amount: 1,
+            fee: Some(1),
+            memo: Some(vec![0; 32]),
+            created_at_time: Some(1),
+        })
+        .unwrap();
+        let consent = candid::encode_one(Icrc21ConsentMessageRequest {
+            method: "icrc2_approve".into(),
+            arg: approval.clone(),
+            user_preferences: Icrc21ConsentMessageSpec {
+                metadata: Icrc21ConsentMessageMetadata {
+                    language: "en".into(),
+                    utc_offset_minutes: Some(60),
+                },
+                device_spec: Some(Icrc21DeviceSpec::LineDisplay {
+                    characters_per_line: 80,
+                    lines_per_page: 20,
+                }),
+            },
+        })
+        .unwrap();
+        for (method, argument) in [
+            ("icrc2_approve", approval),
+            ("icrc2_transfer_from", pull),
+            ("icrc21_canister_call_consent_message", consent),
+        ] {
+            let definitions = type_definitions(&argument);
+            assert!(
+                definitions > 0 && definitions <= 8,
+                "{}: {}",
+                method,
+                definitions
+            );
+            assert!(argument.len() < TOKEN_ARGUMENT_SIZE);
+            assert!(is_cheap_to_decode(method, &argument));
+        }
+        assert_eq!(type_definitions(&message(&[64], 64)), 64);
+        assert_eq!(type_definitions(&message(&[0x80, 0x01], 128)), 128);
+        assert_eq!(type_definitions(&message(&[0xff, 0x7f], 16_383)), 16_383);
+        // longer forms of a number, also of a small one, and messages that end too early
+        for argument in [
+            message(&[0x80, 0x80, 0x01], 16_384),
+            message(&[0xc0, 0x80, 0x00], 64),
+            message(
+                &[0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x00],
+                0,
+            ),
+            b"DIDL".to_vec(),
+            b"DIDL\x80".to_vec(),
+        ] {
+            assert_eq!(type_definitions(&argument), u64::MAX);
+        }
+
+        for method in [
+            "add_post",
+            "http_request_update",
+            "icrc1_transfer",
+            "icrc1_fee",
+        ] {
+            assert!(is_cheap_to_decode(method, &message(&[1], 1)));
+            assert!(is_cheap_to_decode(method, &message(&[64], 64)));
+            // the usual form of 64 and a longer one
+            assert!(is_cheap_to_decode(method, &message(&[0xc0, 0x00], 64)));
+            for (count, definitions) in [
+                (&[65][..], 65),
+                (&[0x80, 0x01], 128),
+                (&[0xe8, 0x07], 1000),
+                (&[0xc0, 0x80, 0x00], 64),
+                (&[0x80, 0x80, 0x01], 16_384),
+            ] {
+                assert!(!is_cheap_to_decode(method, &message(count, definitions)));
+            }
+        }
+    }
+
+    #[test]
+    fn test_calls_of_other_canisters() {
+        let state = &mut State::default();
+        let (user, stranger) = (pr(1), pr(3));
+        create_user(state, user);
+        let empty = candid::encode_args(()).unwrap();
+        let post = post_argument("hello");
+        let number = [b"DIDL\x00\x01\x7d".as_slice(), &[0xff; 1000], &[0x7f]].concat();
+        let big_number = [b"DIDL\x00\x01\x7d".as_slice(), &[0xff; 3000], &[0x7f]].concat();
+        let accepted = |method: &str, caller: Principal, controller: bool, argument: &[u8]| {
+            check_call(state, method, caller, controller, argument).is_ok()
+        };
+
+        // the token methods are open to everyone, with small arguments
+        for method in [
+            "icrc1_balance_of",
+            "icrc1_fee",
+            "icrc2_allowance",
+            "icrc3_get_blocks",
+            "get_transactions",
+            "icrc21_canister_call_consent_message",
+        ] {
+            for caller in [Principal::anonymous(), stranger, user] {
+                assert!(accepted(method, caller, false, &empty), "{}", method);
+                assert!(accepted(method, caller, false, &number), "{}", method);
+                assert!(!accepted(method, caller, false, &big_number), "{}", method);
+            }
+        }
+        for method in ["icrc1_transfer", "icrc2_approve", "icrc2_transfer_from"] {
+            assert!(!accepted(method, Principal::anonymous(), false, &number));
+            for caller in [stranger, user] {
+                assert!(accepted(method, caller, false, &number), "{}", method);
+                assert!(!accepted(method, caller, false, &big_number), "{}", method);
+            }
+        }
+
+        // everything else never takes such a number, whoever calls
+        for method in [
+            "add_post",
+            "add_post_blob",
+            "edit_post",
+            "set_avatar",
+            "commit_post",
+            "link_cold_wallet",
+            "http_request_update",
+        ] {
+            for argument in [&number, &big_number] {
+                assert!(!accepted(method, user, false, argument), "{}", method);
+                assert!(!accepted(method, user, true, argument), "{}", method);
+            }
+        }
+        assert!(accepted("add_post", user, false, &post));
+        assert!(accepted("commit_post", user, false, &empty));
+        assert!(!accepted("add_post", stranger, false, &post));
+        assert!(!accepted("commit_post", stranger, false, &empty));
+        assert!(!accepted("add_post", Principal::anonymous(), false, &post));
+        assert!(accepted("http_request_update", stranger, false, &post));
+        assert!(accepted("link_cold_wallet", stranger, false, &empty));
+
+        // controllers
+        for method in ["backup", "force_emergency_upgrade", "prod_release"] {
+            assert!(accepted(method, stranger, true, &empty), "{}", method);
+            assert!(!accepted(method, stranger, false, &empty), "{}", method);
+            assert!(!accepted(method, user, false, &empty), "{}", method);
+            assert!(!accepted(method, stranger, true, &number), "{}", method);
+        }
+
+        // queries have to be called as queries
+        for method in ["stable_mem_read", "http_request"] {
+            assert_eq!(
+                check_call(state, method, stranger, true, &empty),
+                Err("this method can only be called as a query".to_string())
+            );
+        }
     }
 
     #[test]
@@ -348,11 +823,13 @@ mod tests {
         let queries = include_str!("queries.rs");
         let mut methods = exported_methods(queries, "#[export_name = \"canister_query ");
         assert!(methods.len() > 30);
-        methods.extend(functions_with_attribute(queries, "\n#[query]\n"));
-        methods.extend(functions_with_attribute(
-            include_str!("http.rs"),
-            "\n#[ic_cdk_macros::query]\n",
-        ));
+        let with_macro = [
+            candid_queries(queries),
+            candid_queries(include_str!("http.rs")),
+        ]
+        .concat();
+        assert_eq!(with_macro, ["stable_mem_read", "http_request"]);
+        methods.extend(with_macro);
 
         for method in &methods {
             assert!(
@@ -371,11 +848,15 @@ mod tests {
 
         // all of them have to check how they were called
         for source in [queries, include_str!("http.rs")] {
+            let with_macro = candid_queries(source);
             for part in source
                 .split("\n#[export_name = \"canister_query ")
                 .skip(1)
-                .chain(source.split("\n#[query]\n").skip(1))
-                .chain(source.split("\n#[ic_cdk_macros::query]\n").skip(1))
+                .chain(
+                    with_macro
+                        .iter()
+                        .map(|method| source.split(&format!("\nfn {}(", method)).nth(1).unwrap()),
+                )
             {
                 let body = part.split_once(" {\n").unwrap().1;
                 assert!(
@@ -389,7 +870,7 @@ mod tests {
 
     #[test]
     fn test_token_queries_are_public() {
-        let methods = functions_with_attribute(include_str!("updates.rs"), "\n#[query]\n");
+        let methods = candid_queries(include_str!("updates.rs"));
         assert!(methods.len() > 15);
         for method in methods {
             assert!(
@@ -397,6 +878,7 @@ mod tests {
                 "{} has to be public",
                 method
             );
+            assert!(is_token_method(&method));
         }
     }
 

@@ -70,7 +70,8 @@ pub struct HttpResponse {
     upgrade: Option<bool>,
 }
 
-#[ic_cdk_macros::update]
+candid_guard!(http_request_update_guard, "http_request_update");
+#[ic_cdk_macros::update(guard = "http_request_update_guard")]
 fn http_request_update(req: HttpRequest) -> HttpResponse {
     let path = req.path();
     route(path)
@@ -96,7 +97,8 @@ struct Metadata<'a> {
     proposal_count: u64,
 }
 
-#[ic_cdk_macros::query]
+candid_guard!(http_request_guard, "http_request");
+#[ic_cdk_macros::query(guard = "http_request_guard")]
 fn http_request(req: HttpRequest) -> HttpResponse {
     query_only();
     let path = req.path();

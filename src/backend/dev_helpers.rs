@@ -9,7 +9,8 @@ use ic_cdk_timers::set_timer;
 use serde_bytes::ByteBuf;
 use std::time::Duration;
 
-#[update]
+candid_guard!(reset_guard, "reset");
+#[update(guard = "reset_guard")]
 async fn reset() {
     clear_buckets().await;
     STATE.with(|cell| cell.replace(Default::default()));
@@ -18,13 +19,15 @@ async fn reset() {
     });
 }
 
-#[update]
+candid_guard!(chores_guard, "chores");
+#[update(guard = "chores_guard")]
 // This method needs to be triggered to test an upgrade locally.
 async fn chores() {
     State::chores(time()).await;
 }
 
-#[update]
+candid_guard!(weekly_chores_guard, "weekly_chores");
+#[update(guard = "weekly_chores_guard")]
 async fn weekly_chores() {
     if canisters::check_for_pending_upgrade().is_ok() {
         State::weekly_chores(time()).await;
@@ -35,7 +38,8 @@ async fn weekly_chores() {
     }
 }
 
-#[query]
+candid_guard!(check_guard, "check");
+#[query(guard = "check_guard")]
 async fn check() {
     let last_id = read(|state| state.next_post_id.saturating_sub(1));
     let ids = (0..=last_id).into_iter().collect::<Vec<_>>();
@@ -58,7 +62,8 @@ async fn check() {
     assert_eq!(sum, (last_id.pow(2) + last_id) / 2);
 }
 
-#[update]
+candid_guard!(clear_buckets_guard, "clear_buckets");
+#[update(guard = "clear_buckets_guard")]
 async fn clear_buckets() {
     use canisters::management_canister_call;
     for (canister_id, _) in mutate(|state| std::mem::take(&mut state.storage.buckets)) {
@@ -67,7 +72,8 @@ async fn clear_buckets() {
     }
 }
 
-#[update]
+candid_guard!(replace_user_principal_guard, "replace_user_principal");
+#[update(guard = "replace_user_principal_guard")]
 fn replace_user_principal(principal: String, user_id: UserId) {
     mutate(|state| {
         state
@@ -76,7 +82,8 @@ fn replace_user_principal(principal: String, user_id: UserId) {
     });
 }
 
-#[update]
+candid_guard!(create_test_user_guard, "create_test_user");
+#[update(guard = "create_test_user_guard")]
 fn create_test_user(name: String) -> u64 {
     mutate(|state| {
         state
@@ -85,7 +92,8 @@ fn create_test_user(name: String) -> u64 {
     })
 }
 
-#[update]
+candid_guard!(make_arbiter_guard, "make_arbiter");
+#[update(guard = "make_arbiter_guard")]
 fn make_arbiter(user_handle: String) {
     mutate(|state| {
         state
@@ -99,7 +107,8 @@ fn make_arbiter(user_handle: String) {
     });
 }
 
-#[update]
+candid_guard!(stable_mem_write_guard, "stable_mem_write");
+#[update(guard = "stable_mem_write_guard")]
 // Backup restore method.
 fn stable_mem_write(input: Vec<(u64, ByteBuf)>) {
     use ic_cdk::api::stable;
@@ -118,7 +127,8 @@ fn stable_mem_write(input: Vec<(u64, ByteBuf)>) {
     }
 }
 
-#[update]
+candid_guard!(stable_to_heap_guard, "stable_to_heap");
+#[update(guard = "stable_to_heap_guard")]
 // Backup restore method.
 fn stable_to_heap() {
     stable_to_heap_core();

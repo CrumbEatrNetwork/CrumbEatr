@@ -635,7 +635,8 @@ fn realm_search() {
     read(|state| reply(env::search::realm_search(state, query)));
 }
 
-#[query]
+candid_guard!(stable_mem_read_guard, "stable_mem_read");
+#[query(guard = "stable_mem_read_guard")]
 fn stable_mem_read(page: u64) -> Vec<(u64, Blob)> {
     query_only();
     let caller = ic_cdk::caller();

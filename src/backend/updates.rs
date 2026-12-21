@@ -124,7 +124,9 @@ fn post_upgrade() {
  */
 
 #[cfg(not(feature = "dev"))]
-#[update]
+candid_guard!(prod_release_guard, "prod_release");
+#[cfg(not(feature = "dev"))]
+#[update(guard = "prod_release_guard")]
 fn prod_release() -> bool {
     true
 }
@@ -163,17 +165,20 @@ fn clear_notifications() {
     })
 }
 
-#[update]
+candid_guard!(expect_cold_wallet_guard, "expect_cold_wallet");
+#[update(guard = "expect_cold_wallet_guard")]
 fn expect_cold_wallet(wallet: Principal) -> Result<(), String> {
     mutate(|state| state.expect_cold_wallet(caller(), wallet))
 }
 
-#[update]
+candid_guard!(link_cold_wallet_guard, "link_cold_wallet");
+#[update(guard = "link_cold_wallet_guard")]
 fn link_cold_wallet(user_id: UserId) -> Result<(), String> {
     mutate(|state| state.link_cold_wallet(caller(), user_id))
 }
 
-#[update]
+candid_guard!(unlink_cold_wallet_guard, "unlink_cold_wallet");
+#[update(guard = "unlink_cold_wallet_guard")]
 fn unlink_cold_wallet() -> Result<(), String> {
     mutate(|state| state.unlink_cold_wallet(caller()))
 }
@@ -334,7 +339,8 @@ fn propose_icp_transfer() {
     })
 }
 
-#[update]
+candid_guard!(propose_release_guard, "propose_release");
+#[update(guard = "propose_release_guard")]
 fn propose_release(description: String, commit: String, binary: ByteBuf) -> Result<u32, String> {
     mutate(|state| {
         proposals::propose(
@@ -441,7 +447,8 @@ fn count_upload() -> Result<(), String> {
     mutate(|state| state.count_upload(caller(), bytes))
 }
 
-#[update]
+candid_guard!(add_post_guard, "add_post");
+#[update(guard = "add_post_guard")]
 /// This method adds a post atomically (from the user's point of view).
 async fn add_post(
     body: String,
@@ -499,7 +506,8 @@ async fn create_post(
     Ok(post_id)
 }
 
-#[update]
+candid_guard!(add_post_data_guard, "add_post_data");
+#[update(guard = "add_post_data_guard")]
 /// This method initiates an asynchronous post creation.
 fn add_post_data(
     body: String,
@@ -510,27 +518,31 @@ fn add_post_data(
     mutate(|state| state.create_draft(caller(), body, realm, extension, time()))
 }
 
-#[update]
+candid_guard!(add_post_blob_guard, "add_post_blob");
+#[update(guard = "add_post_blob_guard")]
 /// This method adds a blob to a post being created
 fn add_post_blob(id: String, blob: Blob) -> Result<(), String> {
     count_upload()?;
     mutate(|state| state.add_draft_blob(caller(), id, blob))
 }
 
-#[update]
+candid_guard!(set_avatar_guard, "set_avatar");
+#[update(guard = "set_avatar_guard")]
 /// Sets the caller's avatar. `blob` is a center-cropped square JPEG produced by the frontend.
 async fn set_avatar(blob: Blob) -> Result<(), String> {
     count_upload()?;
     State::set_avatar(caller(), blob.into_vec()).await
 }
 
-#[update]
+candid_guard!(remove_avatar_guard, "remove_avatar");
+#[update(guard = "remove_avatar_guard")]
 /// Clears the caller's avatar.
 fn remove_avatar() -> Result<(), String> {
     mutate(|state| state.remove_avatar(caller()))
 }
 
-#[update]
+candid_guard!(commit_post_guard, "commit_post");
+#[update(guard = "commit_post_guard")]
 /// This method finalizes the post creation.
 async fn commit_post() -> Result<PostId, String> {
     let Draft {
@@ -543,7 +555,8 @@ async fn commit_post() -> Result<PostId, String> {
     create_post(caller(), body, blobs, None, realm, extension).await
 }
 
-#[update]
+candid_guard!(edit_post_guard, "edit_post");
+#[update(guard = "edit_post_guard")]
 async fn edit_post(
     id: PostId,
     body: String,
@@ -683,7 +696,8 @@ fn toggle_filter() {
     })
 }
 
-#[update]
+candid_guard!(set_emergency_release_guard, "set_emergency_release");
+#[update(guard = "set_emergency_release_guard")]
 async fn set_emergency_release(binary: ByteBuf) {
     mutate(|state| {
         if binary.is_empty()
@@ -723,7 +737,8 @@ fn confirm_emergency_release() {
 }
 
 // This function is the last resort of triggering the emergency upgrade and is expected to be used.
-#[update]
+candid_guard!(force_emergency_upgrade_guard, "force_emergency_upgrade");
+#[update(guard = "force_emergency_upgrade_guard")]
 fn force_emergency_upgrade() -> bool {
     let caller = ic_cdk::caller();
     if !ic_cdk::api::is_controller(&caller) {
@@ -745,77 +760,98 @@ use env::token::{
     TransferFromError, Value,
 };
 
-#[query]
+candid_guard!(icrc1_balance_of_guard, "icrc1_balance_of");
+#[query(guard = "icrc1_balance_of_guard")]
 fn icrc1_balance_of(account: Account) -> u128 {
     env::token::icrc1_balance_of(account)
 }
 
-#[query]
+candid_guard!(icrc1_decimals_guard, "icrc1_decimals");
+#[query(guard = "icrc1_decimals_guard")]
 fn icrc1_decimals() -> u8 {
     env::token::icrc1_decimals()
 }
 
-#[query]
+candid_guard!(icrc1_fee_guard, "icrc1_fee");
+#[query(guard = "icrc1_fee_guard")]
 fn icrc1_fee() -> u128 {
     env::token::icrc1_fee()
 }
 
-#[query]
+candid_guard!(icrc1_metadata_guard, "icrc1_metadata");
+#[query(guard = "icrc1_metadata_guard")]
 fn icrc1_metadata() -> Vec<(String, Value)> {
     env::token::icrc1_metadata()
 }
 
-#[query]
+candid_guard!(icrc1_minting_account_guard, "icrc1_minting_account");
+#[query(guard = "icrc1_minting_account_guard")]
 fn icrc1_minting_account() -> Option<Account> {
     env::token::icrc1_minting_account()
 }
 
-#[query]
+candid_guard!(icrc1_name_guard, "icrc1_name");
+#[query(guard = "icrc1_name_guard")]
 fn icrc1_name() -> String {
     env::token::icrc1_name()
 }
 
-#[query]
+candid_guard!(icrc1_supported_standards_guard, "icrc1_supported_standards");
+#[query(guard = "icrc1_supported_standards_guard")]
 fn icrc1_supported_standards() -> Vec<Standard> {
     env::token::icrc1_supported_standards()
 }
 
-#[query]
+candid_guard!(
+    icrc10_supported_standards_guard,
+    "icrc10_supported_standards"
+);
+#[query(guard = "icrc10_supported_standards_guard")]
 fn icrc10_supported_standards() -> Vec<Standard> {
     env::token::icrc1_supported_standards()
 }
 
-#[query]
+candid_guard!(icrc1_symbol_guard, "icrc1_symbol");
+#[query(guard = "icrc1_symbol_guard")]
 fn icrc1_symbol() -> String {
     env::token::icrc1_symbol()
 }
 
-#[query]
+candid_guard!(icrc1_total_supply_guard, "icrc1_total_supply");
+#[query(guard = "icrc1_total_supply_guard")]
 fn icrc1_total_supply() -> u128 {
     env::token::icrc1_total_supply()
 }
 
-#[update]
+candid_guard!(icrc1_transfer_guard, "icrc1_transfer");
+#[update(guard = "icrc1_transfer_guard")]
 fn icrc1_transfer(args: TransferArgs) -> Result<u128, TransferError> {
     env::token::icrc1_transfer(args)
 }
 
-#[query]
+candid_guard!(icrc2_allowance_guard, "icrc2_allowance");
+#[query(guard = "icrc2_allowance_guard")]
 fn icrc2_allowance(args: AllowanceArgs) -> Allowance {
     env::token::icrc2_allowance(args)
 }
 
-#[update]
+candid_guard!(icrc2_approve_guard, "icrc2_approve");
+#[update(guard = "icrc2_approve_guard")]
 fn icrc2_approve(args: ApproveArgs) -> Result<u128, ApproveError> {
     env::token::icrc2_approve(args)
 }
 
-#[update]
+candid_guard!(icrc2_transfer_from_guard, "icrc2_transfer_from");
+#[update(guard = "icrc2_transfer_from_guard")]
 fn icrc2_transfer_from(args: TransferFromArgs) -> Result<u128, TransferFromError> {
     env::token::icrc2_transfer_from(args)
 }
 
-#[update]
+candid_guard!(
+    icrc21_canister_call_consent_message_guard,
+    "icrc21_canister_call_consent_message"
+);
+#[update(guard = "icrc21_canister_call_consent_message_guard")]
 fn icrc21_canister_call_consent_message(
     request: Icrc21ConsentMessageRequest,
 ) -> Icrc21ConsentMessageResponse {
@@ -828,32 +864,41 @@ use env::token::{
     GetBlocksResponse, GetTransactionsRequest, GetTransactionsResponse,
 };
 
-#[query]
+candid_guard!(get_transactions_guard, "get_transactions");
+#[query(guard = "get_transactions_guard")]
 fn get_transactions(req: GetTransactionsRequest) -> GetTransactionsResponse {
     env::token::get_transactions(req)
 }
 
-#[query]
+candid_guard!(icrc3_get_transactions_guard, "icrc3_get_transactions");
+#[query(guard = "icrc3_get_transactions_guard")]
 fn icrc3_get_transactions(req: GetTransactionsRequest) -> GetTransactionsResponse {
     env::token::get_transactions(req)
 }
 
-#[query]
+candid_guard!(icrc3_get_blocks_guard, "icrc3_get_blocks");
+#[query(guard = "icrc3_get_blocks_guard")]
 fn icrc3_get_blocks(req: Vec<GetBlocksRequest>) -> GetBlocksResponse {
     env::token::icrc3_get_blocks(req)
 }
 
-#[query]
+candid_guard!(icrc3_get_archives_guard, "icrc3_get_archives");
+#[query(guard = "icrc3_get_archives_guard")]
 fn icrc3_get_archives(req: GetArchivesRequest) -> Vec<GetArchivesResult> {
     env::token::icrc3_get_archives(req)
 }
 
-#[query]
+candid_guard!(icrc3_get_tip_certificate_guard, "icrc3_get_tip_certificate");
+#[query(guard = "icrc3_get_tip_certificate_guard")]
 fn icrc3_get_tip_certificate() -> Option<DataCertificate> {
     env::token::icrc3_get_tip_certificate()
 }
 
-#[query]
+candid_guard!(
+    icrc3_supported_block_types_guard,
+    "icrc3_supported_block_types"
+);
+#[query(guard = "icrc3_supported_block_types_guard")]
 fn icrc3_supported_block_types() -> Vec<BlockType> {
     env::token::icrc3_supported_block_types()
 }
@@ -906,7 +951,8 @@ fn check_candid_interface_compatibility() {
     );
 }
 
-#[update]
+candid_guard!(backup_guard, "backup");
+#[update(guard = "backup_guard")]
 fn backup() {
     let caller = ic_cdk::caller();
     if !ic_cdk::api::is_controller(&caller) {
