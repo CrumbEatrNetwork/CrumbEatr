@@ -247,7 +247,7 @@ test.describe("Regular users flow", () => {
             .locator(".feed_item", { hasText: /Hello world/ })
             .getByTestId("reaction-picker")
             .click();
-        // React with a star
+        // React with the 20 point reward
         await page
             .locator(".feed_item", { hasText: /Hello world/ })
             .locator('button[title="Reward points: 20"]')
@@ -276,7 +276,7 @@ test.describe("Regular users flow", () => {
                 .locator(".post_box", { hasText: /Hello world/ })
                 .getByTestId("100-reaction")
                 .first(),
-        ).toHaveText("⭐️1");
+        ).toHaveText("🥐1");
         await page.locator("#logo").click();
         await page.waitForTimeout(2000);
     });
