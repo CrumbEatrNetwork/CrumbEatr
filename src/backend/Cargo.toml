@@ -10,20 +10,20 @@ crate-type = ["cdylib"]
 [dependencies]
 base64 = "0.21.5"
 # The parser candid reads the header of a message with, see access.rs.
-binread = "2.2"
-candid = "0.10.10"
+binrw = { version = "0.15", default-features = false, features = ["std"] }
+candid = "0.10.42"
 hex = "0.4.3"
 ic-cdk = "0.17.1"
 ic-cdk-macros = "0.17.1"
 ic-cdk-timers = "0.11.0"
 ic-certified-map = "0.4.0"
 ic-ledger-types = "0.14"
-# Keep serde below 1.0.220 until candid is at least 0.10.19: newer serde versions make
-# candid 0.10.16 panic when it decodes optional arguments.
-serde = { version = "=1.0.219", features = ["derive"] }
+# serde 1.0.220 and newer need candid 0.10.19 or newer: older candid versions panic with them when
+# they decode optional arguments.
+serde = { version = "1.0.230", features = ["derive"] }
 serde_bytes = "0.11.17"
 serde_cbor = "0.11.2"
-serde_json = "1.0.140"
+serde_json = "1.0.157"
 sha2 = "0.10.8"
 
 [dev-dependencies]

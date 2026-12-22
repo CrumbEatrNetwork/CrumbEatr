@@ -10,7 +10,7 @@
 //! calls from other canisters are checked before they get expensive.
 
 use crate::env::{config::CONFIG, post::PostId, Blob, Realm, RealmId, State};
-use binread::BinRead;
+use binrw::BinRead;
 use candid::{
     binary_parser::Header,
     de::DecoderConfig,
@@ -219,7 +219,7 @@ fn type_definitions(argument: &[u8]) -> u64 {
 /// The types are read by the parser of the decoder itself, so both always agree on them. Messages
 /// with a broken header are reported as well: no method can decode them anyway.
 fn announces_big_numbers(argument: &[u8]) -> bool {
-    let Ok(header) = Header::read(&mut std::io::Cursor::new(argument)) else {
+    let Ok(header) = Header::read_le_args(&mut std::io::Cursor::new(argument), (None,)) else {
         return true;
     };
     let Ok((types, arguments)) = header.to_types() else {
