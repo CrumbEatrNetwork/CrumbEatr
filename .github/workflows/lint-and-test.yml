@@ -12,8 +12,9 @@ permissions:
 jobs:
   lint_and_test:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-nodejs
       - uses: ./.github/actions/setup-build-deps
 
@@ -27,6 +28,24 @@ jobs:
         run: |
           ./build.sh bucket
           ./build.sh crumbeatr
+
+      # The methods in DEV_METHODS (src/backend/access.rs) exist for tests only.
+      - name: Check that the release build has no test-only methods
+        run: |
+          exported=$(gunzip -c target/wasm32-unknown-unknown/release/crumbeatr.wasm.gz \
+            | grep -aoE 'canister_(update|query|composite_query) [A-Za-z0-9_]+' | cut -d' ' -f2 | sort -u)
+          test_only=$(sed -n '/^const DEV_METHODS/,/^];/p' src/backend/access.rs \
+            | grep -oE '"[a-z0-9_]+"' | tr -d '"' | sort -u)
+          echo "$(echo "$exported" | grep -c .) exported methods, $(echo "$test_only" | grep -c .) test-only names"
+          found=$(comm -12 <(echo "$exported") <(echo "$test_only"))
+          if [ -n "$found" ]; then
+            echo "::error::The release build exports test-only methods:" $found
+            exit 1
+          fi
+          # Both lists must be there, or the check passes without checking anything. Only a
+          # build without the dev feature has prod_release.
+          [ -n "$test_only" ]
+          echo "$exported" | grep -qx prod_release
 
       - name: Rust lint
         run: cargo clippy --locked --tests --benches -- -D clippy::all

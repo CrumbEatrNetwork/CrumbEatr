@@ -1,0 +1,14 @@
+# Security updates for npm and Cargo are switched on in the repository settings and need no entry
+# here. This file only keeps the pinned GitHub actions current: one grouped pull request a month.
+version: 2
+updates:
+  - package-ecosystem: "github-actions"
+    directories:
+      - "/"
+      - "/.github/actions/*"
+    schedule:
+      interval: "monthly"
+    groups:
+      actions:
+        patterns:
+          - "*"

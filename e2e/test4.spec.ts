@@ -12,6 +12,12 @@ test.describe("Report and transfer to user", () => {
         page = await browser.newPage();
     });
 
+    // Each file works with a page of its own. Left open, it would keep running next to the tests
+    // of the following files.
+    test.afterAll(async () => {
+        await page?.close();
+    });
+
     test("Registration", async () => {
         await page.goto("/");
         // Registration flow
