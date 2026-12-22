@@ -4,18 +4,20 @@
 
 Make sure to follow the steps outlined in the rest of this file before using these commands.
 
-| Description                       | Command                                       | Note                                                    |
-| --------------------------------- | --------------------------------------------- | ------------------------------------------------------- |
-| Start the local replica           | make start                                    |                                                         |
-| Start the frontend server         | npm start                                     |                                                         |
-| Build the canister                | make build                                    |                                                         |
-| Build the frontend                | npm run build                                 |                                                         |
-| Production frontend               | make fe                                       |                                                         |
-| Production frontend local network | NODE_ENV=production DFX_NETWORK=local make fe |                                                         |
-| Deploy the canister locally       | make local_deploy                             |                                                         |
-| Build the canister locally        | make dev_build                                |                                                         |
-| Set up and run e2e tests          | make e2e_test                                 | If you're using Ubuntu, it must be an LTS version.      |
-| Run e2e tests                     | npm run test:e2e                              | Assumes e2e setup is already done (see `make e2e_test`) |
+| Description                       | Command                                       | Note                                                              |
+| --------------------------------- | --------------------------------------------- | ----------------------------------------------------------------- |
+| Start the local replica           | make start                                    |                                                                   |
+| Start the frontend server         | npm start                                     |                                                                   |
+| Build the canister                | make build                                    |                                                                   |
+| Build the frontend                | npm run build                                 |                                                                   |
+| Production frontend               | make fe                                       |                                                                   |
+| Production frontend local network | NODE_ENV=production DFX_NETWORK=local make fe |                                                                   |
+| Deploy the canister locally       | make local_deploy                             |                                                                   |
+| Build the canister locally        | make dev_build                                |                                                                   |
+| Run the unit tests                | cargo test                                    |                                                                   |
+| Run the integration tests         | make integration_test                         | Needs the canisters built with the dev feature (`make e2e_build`) |
+| Set up and run e2e tests          | make e2e_test                                 | If you're using Ubuntu, it must be an LTS version.                |
+| Run e2e tests                     | npm run test:e2e                              | Assumes e2e setup is already done (see `make e2e_test`)           |
 
 ## System Dependencies
 

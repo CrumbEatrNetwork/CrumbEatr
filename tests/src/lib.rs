@@ -3,8 +3,9 @@
 use std::path::{Path, PathBuf};
 
 use candid::{decode_one, encode_one, Principal};
-use ic_cdk::api::management_canister::main::CanisterId;
-use pocket_ic::{common::rest::BlobCompression, PocketIc};
+use pocket_ic::{common::rest::BlobCompression, PocketIc, PocketIcBuilder};
+
+type CanisterId = Principal;
 
 const BACKUP_PAGE_SIZE: usize = 1024 * 1024;
 
@@ -28,8 +29,25 @@ fn get_wasm(name: &str) -> Vec<u8> {
     std::fs::read(path).unwrap_or_else(|_| panic!("wasm binary not found: {:?}", path))
 }
 
+/// Starts PocketIC with the server fetched and checked by `download-pocket-ic.sh`. Without a path
+/// the library would download a server on its own, so there is always one given.
+fn pocket_ic() -> PocketIc {
+    let server = std::env::var_os("POCKET_IC_BIN")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("pocket-ic"));
+    assert!(
+        server.exists(),
+        "no PocketIC server at {:?}: run `make pocket_ic` first",
+        server
+    );
+    PocketIcBuilder::new()
+        .with_application_subnet()
+        .with_server_binary(server)
+        .build()
+}
+
 fn setup(canister: &str) -> (PocketIc, CanisterId) {
-    let pic = PocketIc::new();
+    let pic = pocket_ic();
     let canister_id = pic.create_canister_with_settings(Some(controller()), None);
     pic.add_cycles(canister_id, 1_000_000_000_000);
     pic.install_canister(
@@ -74,7 +92,7 @@ fn setup_from_snapshot(wasm: &Path, snapshot_dir: &Path) -> (PocketIc, CanisterI
         page += 1;
     }
 
-    let pic = PocketIc::new();
+    let pic = pocket_ic();
     let canister_id = pic.create_canister_with_settings(Some(controller()), None);
     pic.add_cycles(canister_id, 1_000_000_000_000);
 

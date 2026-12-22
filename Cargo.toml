@@ -2,8 +2,10 @@
 members = [
     "src/backend",
     "src/bucket",
-    "tests",
 ]
+# The integration tests are a workspace of their own, with their own lockfile and toolchain: the
+# testing tools must never influence what the canisters are built from.
+exclude = ["tests"]
 
 [profile.release]
 lto = true

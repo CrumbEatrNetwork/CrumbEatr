@@ -1,0 +1,5 @@
+# Only for the integration tests in this folder. The canisters are built with the toolchain of the
+# root folder.
+[toolchain]
+channel = "1.97.0"
+components = ["rustfmt", "clippy"]

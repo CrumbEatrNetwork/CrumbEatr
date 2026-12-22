@@ -1,7 +1,4 @@
-use std::convert::TryInto;
-
 use candid::{decode_one, encode_one, CandidType, Principal};
-use pocket_ic::WasmResult;
 use serde::{Deserialize, Serialize};
 use serde_bytes::ByteBuf;
 
@@ -27,21 +24,17 @@ struct HttpResponse {
 #[test]
 fn test_http_image() {
     let (pic, bucket) = setup("bucket");
-    let result = pic
+    let blob = pic
         .update_call(bucket, controller(), "write", "lorem".as_bytes().to_vec())
         .unwrap();
-
-    let offset = match result {
-        WasmResult::Reply(blob) => u64::from_be_bytes(blob.try_into().unwrap()),
-        WasmResult::Reject(err) => unreachable!("{}", err),
-    };
+    let offset = u64::from_be_bytes(blob.try_into().unwrap());
 
     let request = HttpRequest {
         url: format!("/image?offset={}&len=5", offset),
         headers: vec![],
     };
 
-    let result = pic
+    let bytes = pic
         .query_call(
             bucket,
             Principal::anonymous(),
@@ -49,11 +42,7 @@ fn test_http_image() {
             encode_one(request).unwrap(),
         )
         .unwrap();
-
-    let response: HttpResponse = match result {
-        WasmResult::Reply(bytes) => decode_one(&bytes).unwrap(),
-        WasmResult::Reject(err) => unreachable!("{}", err),
-    };
+    let response: HttpResponse = decode_one(&bytes).unwrap();
 
     assert_eq!(response.body, "lorem".as_bytes(),);
 

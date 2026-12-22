@@ -14,6 +14,10 @@
 target/
 release-artifacts/
 
+# integration tests: their build folder and the PocketIC server
+tests/target/
+tests/pocket-ic
+
 # frontend code
 node_modules/
 dist/

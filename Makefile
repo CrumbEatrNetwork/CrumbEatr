@@ -27,11 +27,16 @@ test:
 	make e2e_build
 	make local_deploy
 	cargo clippy --tests --benches -- -D clippy::all
-	POCKET_IC_MUTE_SERVER=true cargo test
+	cargo test
+	make integration_test
 	npm run test:e2e
 
 pocket_ic:
 	cd tests && ./download-pocket-ic.sh
+
+# Needs the canisters built with the dev feature (make e2e_build).
+integration_test: pocket_ic
+	cd tests && POCKET_IC_MUTE_SERVER=true cargo test --locked
 
 fe:
 	npm run build --quiet

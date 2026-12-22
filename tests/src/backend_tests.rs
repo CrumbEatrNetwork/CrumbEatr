@@ -1,17 +1,14 @@
 use std::path::Path;
 
 use candid::{decode_one, encode_args, encode_one, Principal};
-use ic_cdk::api::management_canister::main::CanisterId;
-use pocket_ic::{ErrorCode, PocketIc, WasmResult};
+use pocket_ic::{ErrorCode, PocketIc};
 
-use crate::{controller, get_wasm, setup, setup_from_snapshot};
+use crate::{controller, get_wasm, setup, setup_from_snapshot, CanisterId};
 
-fn create_test_user(
-    pic: &PocketIc,
-    backend: CanisterId,
-    caller: Principal,
-    name: &str,
-) -> Option<u64> {
+/// Creates a user for the caller. Only canisters built with the `dev` feature have this method,
+/// and the tests using it can't test anything without it: they fail then, because a test that
+/// leaves early is counted as passed.
+fn create_test_user(pic: &PocketIc, backend: CanisterId, caller: Principal, name: &str) -> u64 {
     let result = pic.update_call(
         backend,
         caller,
@@ -20,21 +17,21 @@ fn create_test_user(
     );
 
     match result {
-        Ok(reply) => match reply {
-            WasmResult::Reply(blob) => Some(decode_one(&blob).unwrap()),
-            WasmResult::Reject(err) => unreachable!("{}", err),
-        },
-        Err(err) => {
-            // Production builds don't have this method, and inspect_message refuses unknown
-            // methods before the call can fail with "method not found".
+        Ok(blob) => decode_one(&blob).unwrap(),
+        // inspect_message refuses unknown methods before the call can fail with "method not
+        // found".
+        Err(err)
             if matches!(
-                err.code,
+                err.error_code,
                 ErrorCode::CanisterMethodNotFound | ErrorCode::CanisterRejectedMessage
-            ) {
-                return None;
-            }
-            unreachable!("{}", err);
+            ) =>
+        {
+            panic!(
+                "the canister has no create_test_user method: build it with the `dev` feature \
+                 first (make e2e_build)"
+            )
         }
+        Err(err) => unreachable!("{}", err),
     }
 }
 
@@ -49,7 +46,7 @@ fn add_post(
     let realm: Option<u64> = None;
     let extension: Option<Vec<u8>> = None;
 
-    let result = pic
+    let blob = pic
         .update_call(
             backend,
             caller,
@@ -58,12 +55,7 @@ fn add_post(
         )
         .unwrap();
 
-    let maybe_post_id: Result<u64, String> = match result {
-        WasmResult::Reply(blob) => decode_one(&blob).unwrap(),
-        WasmResult::Reject(err) => unreachable!("{}", err),
-    };
-
-    maybe_post_id
+    decode_one(&blob).unwrap()
 }
 
 fn posts(
@@ -72,7 +64,7 @@ fn posts(
     caller: Principal,
     post_ids: Vec<u64>,
 ) -> Vec<serde_json::Value> {
-    let result = pic
+    let blob = pic
         .query_call(
             backend,
             caller,
@@ -81,25 +73,15 @@ fn posts(
         )
         .unwrap();
 
-    let json: String = match result {
-        WasmResult::Reply(blob) => String::from_utf8(blob).unwrap(),
-        WasmResult::Reject(err) => unreachable!("{}", err),
-    };
-
-    let posts: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let posts: serde_json::Value = serde_json::from_slice(&blob).unwrap();
     let posts = posts.as_array().unwrap();
     posts.clone()
 }
 
 fn users(pic: &PocketIc, backend: CanisterId, caller: Principal) -> Vec<serde_json::Value> {
-    let result = pic.query_call(backend, caller, "users", vec![]).unwrap();
+    let blob = pic.query_call(backend, caller, "users", vec![]).unwrap();
 
-    let json: String = match result {
-        WasmResult::Reply(blob) => String::from_utf8(blob).unwrap(),
-        WasmResult::Reject(err) => unreachable!("{}", err),
-    };
-
-    let users: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let users: serde_json::Value = serde_json::from_slice(&blob).unwrap();
     let users = users.as_array().unwrap();
     users.clone()
 }
@@ -110,7 +92,7 @@ fn journal(
     caller: Principal,
     user: &str,
 ) -> Vec<serde_json::Value> {
-    let result = pic
+    let blob = pic
         .query_call(
             backend,
             caller,
@@ -122,12 +104,7 @@ fn journal(
         )
         .unwrap();
 
-    let json: String = match result {
-        WasmResult::Reply(blob) => String::from_utf8(blob).unwrap(),
-        WasmResult::Reject(err) => unreachable!("{}", err),
-    };
-
-    let posts: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let posts: serde_json::Value = serde_json::from_slice(&blob).unwrap();
     let posts = posts.as_array().unwrap();
     posts.clone()
 }
@@ -136,13 +113,7 @@ fn journal(
 fn test_add_post() {
     let (pic, backend) = setup("crumbeatr");
 
-    let user_id = create_test_user(&pic, backend, controller(), "test");
-    if user_id.is_none() {
-        eprintln!(
-            "Skipping test_add_post because Wasm binary doesn't have create_test_user method"
-        );
-        return;
-    }
+    create_test_user(&pic, backend, controller(), "test");
     let post_id = add_post(&pic, backend, controller(), "lorem ipsum", vec![], None).unwrap();
     let post = &posts(&pic, backend, controller(), vec![post_id])[0];
 
@@ -153,17 +124,12 @@ fn test_add_post() {
 #[test]
 fn test_add_post_rejects_proposal_extension() {
     let (pic, backend) = setup("crumbeatr");
-    if create_test_user(&pic, backend, controller(), "test").is_none() {
-        eprintln!(
-            "Skipping test_add_post_rejects_proposal_extension because Wasm binary doesn't have create_test_user method"
-        );
-        return;
-    }
+    create_test_user(&pic, backend, controller(), "test");
     let blobs: Vec<(String, Vec<u8>)> = Vec::new();
     let parent: Option<u64> = None;
     let realm: Option<String> = None;
     let extension = Some(br#"{"Proposal":0}"#.to_vec());
-    let result = pic
+    let blob = pic
         .update_call(
             backend,
             controller(),
@@ -171,27 +137,16 @@ fn test_add_post_rejects_proposal_extension() {
             encode_args(("fake proposal", blobs, parent, realm, extension)).unwrap(),
         )
         .unwrap();
-    let result: Result<u64, String> = match result {
-        WasmResult::Reply(blob) => decode_one(&blob).unwrap(),
-        WasmResult::Reject(err) => unreachable!("{}", err),
-    };
+    let result: Result<u64, String> = decode_one(&blob).unwrap();
     assert_eq!(result, Err("invalid extension".into()));
 }
 
 #[test]
 fn test_cold_wallet_cannot_act_as_user() {
     let (pic, backend) = setup("crumbeatr");
-    let Some(user_id) = create_test_user(&pic, backend, controller(), "test") else {
-        eprintln!(
-            "Skipping test_cold_wallet_cannot_act_as_user because Wasm binary doesn't have create_test_user method"
-        );
-        return;
-    };
+    let user_id = create_test_user(&pic, backend, controller(), "test");
     let call = |caller: Principal, method: &str, arg: Vec<u8>| -> Result<(), String> {
-        match pic.update_call(backend, caller, method, arg).unwrap() {
-            WasmResult::Reply(blob) => decode_one(&blob).unwrap(),
-            WasmResult::Reject(err) => unreachable!("{}", err),
-        }
+        decode_one(&pic.update_call(backend, caller, method, arg).unwrap()).unwrap()
     };
 
     // Nobody can link a wallet without the approval of the user.
@@ -226,7 +181,7 @@ fn test_cold_wallet_cannot_act_as_user() {
             encode_args(("posted as the user", blobs, parent, realm, extension)).unwrap(),
         )
         .unwrap_err();
-    assert_eq!(error.code, ErrorCode::CanisterRejectedMessage);
+    assert_eq!(error.error_code, ErrorCode::CanisterRejectedMessage);
     // The user themselves is not affected.
     assert!(add_post(&pic, backend, controller(), "hello", vec![], None).is_ok());
 }
@@ -235,13 +190,7 @@ fn test_cold_wallet_cannot_act_as_user() {
 fn test_upgrades() {
     let (pic, backend) = setup("crumbeatr");
 
-    let user_id = create_test_user(&pic, backend, controller(), "test");
-    if user_id.is_none() {
-        eprintln!(
-            "Skipping test_upgrades because Wasm binary doesn't have create_test_user method"
-        );
-        return;
-    }
+    create_test_user(&pic, backend, controller(), "test");
 
     let mut post_ids = vec![];
     let mut bodies = vec![];
@@ -288,14 +237,13 @@ fn test_upgrades() {
     }
 }
 
+/// Needs a backup of the canister's data in `./snapshot`, which is never part of the repository.
+/// Run it with `cargo test -- --ignored`.
 #[test]
+#[ignore = "needs a backup of the canister's data in ./snapshot"]
 fn test_upgrade_from_snapshot() {
     let snapshot = Path::new("./snapshot");
     let old_wasm = Path::new("./snapshot/crumbeatr.wasm.gz");
-    if !snapshot.exists() {
-        eprintln!("Skipping test_upgrade_from_snapshot because there is no snapshot");
-        return;
-    }
     let (pic, backend) = setup_from_snapshot(old_wasm, snapshot);
 
     let old_users = users(&pic, backend, controller());
