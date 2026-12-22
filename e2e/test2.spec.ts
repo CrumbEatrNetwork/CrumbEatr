@@ -221,6 +221,11 @@ test.describe("Regular users flow", () => {
         inviteLink = await page.getByText(/.*#\/welcome.*/).textContent();
         await page.getByTestId("toggle-user-section").click();
         await page.getByRole("link", { name: /.*LOGOUT.*/ }).click();
+        // The logout ends with a reload of the front page. Without waiting for it, it would
+        // undo the navigation of the next test.
+        await expect(
+            page.getByRole("button", { name: "CONNECT" }),
+        ).toBeVisible();
     });
 
     test("Registration by invite", async () => {
