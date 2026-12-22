@@ -276,7 +276,7 @@ test.describe("Regular users flow", () => {
                 .locator(".post_box", { hasText: /Hello world/ })
                 .getByTestId("100-reaction")
                 .first(),
-        ).toHaveText("🥐1");
+        ).toHaveText("🎄1");
         await page.locator("#logo").click();
         await page.waitForTimeout(2000);
     });

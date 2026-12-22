@@ -435,6 +435,7 @@ ul {
     justify-content: center;
     color: $text;
     height: 23px;
+    position: relative;
 }
 
 path {
@@ -443,6 +444,95 @@ path {
 
 #logo path {
     fill: $text !important;
+}
+
+/* The holiday lights under the logo: they hang below it without taking any room or clicks. */
+.holiday_lights {
+    position: absolute;
+    left: 0;
+    top: 18px;
+    width: 134px;
+    height: 11px;
+    overflow: visible;
+    pointer-events: none;
+}
+
+#logo .holiday_lights .wire {
+    fill: none !important;
+    stroke: $text;
+    stroke-opacity: 0.5;
+    stroke-width: 0.6;
+}
+
+.holiday_lights .cap {
+    fill: $text;
+    fill-opacity: 0.65;
+}
+
+.holiday_lights .r {
+    color: #ff4d4d;
+}
+
+.holiday_lights .y {
+    color: #ffcf3f;
+}
+
+.holiday_lights .g {
+    color: #35d07f;
+}
+
+.holiday_lights .b {
+    color: #4db5ff;
+}
+
+.holiday_lights .glass {
+    fill: currentColor;
+    stroke: rgba(0, 0, 0, 0.3);
+    stroke-width: 0.25;
+    animation: holiday_glass 2.4s ease-in-out infinite;
+}
+
+.holiday_lights .halo {
+    fill: currentColor;
+    opacity: 0.4;
+    animation: holiday_halo 2.4s ease-in-out infinite;
+}
+
+.holiday_lights .p1 .glass,
+.holiday_lights .p1 .halo {
+    animation-delay: -0.8s;
+}
+
+.holiday_lights .p2 .glass,
+.holiday_lights .p2 .halo {
+    animation-delay: -1.6s;
+}
+
+@keyframes holiday_glass {
+    0%,
+    100% {
+        opacity: 1;
+    }
+    50% {
+        opacity: 0.35;
+    }
+}
+
+@keyframes holiday_halo {
+    0%,
+    100% {
+        opacity: 0.4;
+    }
+    50% {
+        opacity: 0;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .holiday_lights .glass,
+    .holiday_lights .halo {
+        animation: none;
+    }
 }
 
 .vcentered {
