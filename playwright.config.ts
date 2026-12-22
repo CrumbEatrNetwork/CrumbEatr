@@ -11,7 +11,8 @@ export default defineConfig({
         ["html", { open: "never" }],
     ],
     use: {
-        trace: "on-first-retry",
+        // There are no retries, so keep a trace of every failed test in the report.
+        trace: "retain-on-failure",
         baseURL: process.env["BASE_URL"],
     },
     projects: [

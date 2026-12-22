@@ -1,4 +1,4 @@
-import { test, expect, Page } from "@playwright/test";
+import { test, expect, Page, Dialog } from "@playwright/test";
 import { resolve } from "node:path";
 import { exec } from "./command";
 
@@ -134,6 +134,24 @@ test.describe("Regular users flow", () => {
         // Test the wallet functionality
         await page.getByTestId("toggle-user-section").click();
 
+        // A message the test doesn't answer (a failed transfer, for example) blocks the page
+        // until the test times out. Close it and keep its text, so the test can show it.
+        const unexpectedDialogs: string[] = [];
+        const closeUnexpectedDialog = async (dialog: Dialog) => {
+            const expected = [
+                "Enter credit amount",
+                "Enter the recipient principal or ICP account address",
+                "Enter the amount (fee: 0.00010000 ICP)",
+                "You are transferring",
+            ];
+            if (expected.some((text) => dialog.message().includes(text)))
+                return;
+            console.log("Unexpected dialog:", dialog.message());
+            unexpectedDialogs.push(dialog.message());
+            await dialog.dismiss();
+        };
+        page.on("dialog", closeUnexpectedDialog);
+
         // Let's mint cycles
         await expect(page.getByTestId("credits-balance")).toHaveText("976");
         page.on("dialog", async (dialog) => {
@@ -181,10 +199,17 @@ test.describe("Regular users flow", () => {
 
         await transferExecuted;
 
-        const newBalance = parseFloat(
-            await page.getByTestId("icp-balance").textContent(),
-        );
-        expect(newBalance).toBeLessThan(icpBalance);
+        // The wallet loads the balance again after the transfer, so keep looking for a moment.
+        await expect(async () => {
+            expect(unexpectedDialogs).toEqual([]);
+            const newBalance = parseFloat(
+                await page
+                    .getByTestId("icp-balance")
+                    .textContent({ timeout: 2000 }),
+            );
+            expect(newBalance).toBeLessThan(icpBalance);
+        }).toPass({ timeout: 10000 });
+        page.off("dialog", closeUnexpectedDialog);
     });
 
     test("Realms", async () => {
