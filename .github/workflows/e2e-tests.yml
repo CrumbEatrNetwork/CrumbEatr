@@ -11,25 +11,26 @@ permissions:
 
 jobs:
   e2e_tests:
-    # Not ubuntu-latest: Playwright 1.56 can't install its browser on Ubuntu 26.04. Goes back to
-    # the latest image when Playwright is updated.
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/setup-nodejs
       - uses: ./.github/actions/setup-dfx
       - uses: ./.github/actions/setup-build-deps
 
+      # The browser is cached per Playwright version and per runner image.
       - name: Get Playwright version
         id: playwright-version
-        run: echo "playwright_version=$(cat package-lock.json | jq -r '.packages."node_modules/@playwright/test".version')" >> $GITHUB_ENV
+        run: |
+          echo "playwright_version=$(cat package-lock.json | jq -r '.packages."node_modules/@playwright/test".version')" >> $GITHUB_ENV
+          echo "image_os=$ImageOS" >> $GITHUB_ENV
 
       - name: Cache Playwright dependencies
         uses: actions/cache@v4
         id: playwright-cache
         with:
           path: ~/.cache/ms-playwright
-          key: ${{ runner.os }}-ubuntu-24.04-playwright-${{ env.playwright_version }}
+          key: ${{ runner.os }}-${{ env.image_os }}-playwright-${{ env.playwright_version }}
 
       - name: Install NPM dependencies
         run: npm ci
