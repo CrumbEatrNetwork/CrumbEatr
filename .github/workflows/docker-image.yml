@@ -20,3 +20,10 @@ jobs:
         run: make release
       - name: Print the git commit and the binary hash
         run: make hashes
+      - name: Keep the release binary
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: crumbeatr-${{ github.sha }}
+          path: release-artifacts/crumbeatr.wasm.gz
+          if-no-files-found: error
+          retention-days: 90

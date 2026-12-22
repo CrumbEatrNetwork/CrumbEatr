@@ -28,10 +28,12 @@ Assume you want to verify a new upgrade proposal with code commit `<COMMIT>` and
 4. `make release`
 5. Verify that the printed hash matches the `<HASH>` value from the release page.
 
+`make release` builds the commit that is checked out. Changes that aren't committed don't go into the build.
+
 ## Release proposal
 
 To propose a release, follow the steps above first.
-If they were successful, you'll find a binary `crumb-eatr.wasm.gz` in the `release-artifacts` directory.
+If they were successful, you'll find a binary `crumbeatr.wasm.gz` in the `release-artifacts` directory.
 Use the printed code commit and the binary to submit a new release proposal.
 
 ## Local development and contributions

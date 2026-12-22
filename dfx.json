@@ -5,14 +5,7 @@
             "package": "crumbeatr",
             "type": "custom",
             "wasm": "target/wasm32-unknown-unknown/release/crumbeatr.wasm.gz",
-            "build": "./build.sh crumbeatr",
-            "metadata": [
-                {
-                    "name": "candid:service",
-                    "networks": ["local", "ic", "staging"],
-                    "visibility": "public"
-                }
-            ]
+            "build": "./build.sh crumbeatr"
         }
     },
     "networks": {
@@ -26,11 +19,6 @@
             "type": "persistent"
         }
     },
-    "metadata": [
-        {
-            "name": "candid:service"
-        }
-    ],
     "dfx": "0.24.3",
     "version": 1
 }

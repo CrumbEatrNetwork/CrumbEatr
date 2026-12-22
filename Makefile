@@ -54,8 +54,9 @@ e2e_test:
 	npm run test:e2e
 	dfx stop
 
+# Builds the last commit, not the working folder: files that aren't committed stay out.
 release:
-	docker build -t crumbeatr .
+	git archive HEAD | docker build -t crumbeatr -
 	docker run --rm -v $(shell pwd)/release-artifacts:/target/wasm32-unknown-unknown/release crumbeatr
 	make hashes
 
