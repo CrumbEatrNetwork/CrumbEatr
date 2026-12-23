@@ -84,6 +84,9 @@ pub const HOUR: u64 = 60 * MINUTE;
 pub const DAY: u64 = 24 * HOUR;
 pub const WEEK: u64 = 7 * DAY;
 
+/// The length of a principal written as text, the longest handle a user can be found by.
+const MAX_USER_HANDLE_LENGTH: usize = 63;
+
 #[derive(Clone, Deserialize, Serialize)]
 pub struct Event {
     pub timestamp: u64,
@@ -1918,6 +1921,19 @@ impl State {
         }
     }
 
+    /// Leaves one log entry when a canister is low on cycles again within a day after its last
+    /// top-up. It has to wait then, see `canisters::REFILL_INTERVAL`.
+    fn log_postponed_refill(canister_id: Principal) {
+        if canisters::first_postponed_refill(canister_id) {
+            mutate(|state| {
+                state.logger.warn(format!(
+                    "Canister `{}` is low on cycles again less than a day after its last top-up: the next top-up has to wait.",
+                    canister_id
+                ))
+            })
+        }
+    }
+
     async fn top_up() {
         let children = read(|state| state.storage.buckets.keys().cloned().collect::<Vec<_>>());
 
@@ -1927,53 +1943,74 @@ impl State {
             + children.len() as u64 * CONFIG.child_canister_min_cycle_balance;
         if balance < target_balance {
             let xdrs = target_balance / ICP_CYCLES_PER_XDR;
-            let result = match invoices::pay_for_cycles(&api::id(), xdrs).await {
-                Ok(block_index) => {
-                    // Subtract weekly burned credits to reduce the revenue. The ICP has left the
-                    // treasury at this point, even if the next call fails.
-                    mutate(|state| state.spend(xdrs * 1000, "canister top up"));
-                    invoices::convert_to_cycles(api::id(), block_index).await
-                }
-                Err(err) => Err(err),
+            let (id, now) = (api::id(), time());
+            let purchase_allowed = canisters::refill_allowed(id, now);
+            // A payment of the last day that the cycles minting canister didn't confirm is not
+            // repeated: we ask again for the cycles it paid for.
+            let unconfirmed_payment =
+                canisters::unconfirmed_cycle_payment().filter(|_| !purchase_allowed);
+            let result = if let Some(block_index) = unconfirmed_payment {
+                Some(invoices::convert_to_cycles(id, block_index).await)
+            } else if purchase_allowed {
+                Some(match invoices::pay_for_cycles(&id, xdrs).await {
+                    Ok(block_index) => {
+                        canisters::note_refill(id, now);
+                        canisters::set_unconfirmed_cycle_payment(Some(block_index));
+                        // Subtract weekly burned credits to reduce the revenue. The ICP has left the
+                        // treasury at this point, even if the next call fails.
+                        mutate(|state| state.spend(xdrs * 1000, "canister top up"));
+                        invoices::convert_to_cycles(id, block_index).await
+                    }
+                    Err(err) => Err(err),
+                })
+            } else {
+                State::log_postponed_refill(id);
+                None
             };
             match result {
-                Err(err) => mutate(|state| {
+                Some(Err(err)) => mutate(|state| {
                     state.critical(format!(
                     "FAILED TO TOP UP THE MAIN CANISTER — {}'S FUNCTIONALITY IS ENDANGERED: {:?}",
                     CONFIG.name.to_uppercase(),
                     err
                 ))
                 }),
-                Ok(_credits) => mutate(|state| {
-                    state.logger.debug(format!(
+                Some(Ok(_credits)) => {
+                    canisters::set_unconfirmed_cycle_payment(None);
+                    mutate(|state| {
+                        state.logger.debug(format!(
                         "The main canister was topped up with credits (balance was `{}`, now `{}`).",
                         balance,
                         canister_balance()
                     ))
-                }),
+                    })
+                }
+                None => {}
             }
         }
 
         // top up all children canisters
         let mut topped_up = Vec::new();
         for canister_id in children {
-            match crate::canisters::top_up(canister_id, CONFIG.child_canister_min_cycle_balance)
+            match canisters::top_up(canister_id, CONFIG.child_canister_min_cycle_balance, true)
                 .await
             {
-                Ok(true) => topped_up.push(canister_id),
+                Ok(canisters::TopUp::Done) => topped_up.push(canister_id),
+                Ok(canisters::TopUp::Postponed) => State::log_postponed_refill(canister_id),
+                Ok(canisters::TopUp::NotNeeded) => {}
                 Err(err) => mutate(|state| state.critical(err)),
-                _ => {}
             }
         }
 
         #[cfg(not(feature = "dev"))]
         if let Ok(alps_id) = Principal::from_text(canisters::ALPS_CANISTER_ID) {
-            match crate::canisters::top_up(alps_id, CONFIG.alps_min_cycle_balance).await {
-                Ok(true) => topped_up.push(alps_id),
+            match canisters::top_up(alps_id, CONFIG.alps_min_cycle_balance, false).await {
+                Ok(canisters::TopUp::Done) => topped_up.push(alps_id),
+                Ok(canisters::TopUp::Postponed) => State::log_postponed_refill(alps_id),
+                Ok(canisters::TopUp::NotNeeded) => {}
                 Err(err) => {
                     mutate(|state| state.logger.error(format!("ALPS top-up failed: {}", err)))
                 }
-                _ => {}
             }
         }
 
@@ -3043,6 +3080,12 @@ impl State {
     }
 
     pub fn user(&self, handle: &str) -> Option<&User> {
+        // No user name, user id or principal is longer than this. Without the check, the search
+        // through all names below gets very expensive for a very long handle, and handles also
+        // come from page requests that anybody can send.
+        if handle.len() > MAX_USER_HANDLE_LENGTH {
+            return None;
+        }
         match Principal::from_text(handle) {
             Ok(principal) => self.principal_to_user_or_cold_wallet(principal),
             _ => handle
@@ -3050,10 +3093,11 @@ impl State {
                 .ok()
                 .and_then(|id| self.users.get(&id))
                 .or_else(|| {
+                    let handle = handle.to_lowercase();
                     self.users.values().find(|user| {
                         std::iter::once(&user.name)
                             .chain(user.previous_names.iter())
-                            .any(|name| name.to_lowercase() == handle.to_lowercase())
+                            .any(|name| name.to_lowercase() == handle)
                     })
                 }),
         }
@@ -5395,8 +5439,18 @@ pub(crate) mod tests {
             assert_eq!(state.user("user3").unwrap().id, u3);
             assert_eq!(state.user("2").unwrap().id, u3);
             assert!(state.user("user22").is_none());
+            assert_eq!(state.user("USER3").unwrap().id, u3);
             assert_eq!(state.user(&pr(2).to_text()).unwrap().id, u3);
             assert_eq!(state.user(&cold_wallet.to_text()).unwrap().id, u2);
+            // The longest principals are found, longer handles are not even looked up
+            let long_principal = Principal::from_slice(&[7; 29]);
+            assert_eq!(long_principal.to_text().len(), MAX_USER_HANDLE_LENGTH);
+            let u4 = create_user_with_params(state, long_principal, "user4", 1000);
+            assert_eq!(state.user(&long_principal.to_text()).unwrap().id, u4);
+            assert!(state
+                .user(&"a".repeat(MAX_USER_HANDLE_LENGTH + 1))
+                .is_none());
+            assert!(state.user(&"é".repeat(8000)).is_none());
         });
     }
 

@@ -1,11 +1,11 @@
 use super::{
     time,
     token::{Account, Subaccount, TransferArgs, TransferError},
-    Logger, MINUTE,
+    Logger, DAY, MINUTE,
 };
 use candid::{
     utils::{ArgumentDecoder, ArgumentEncoder},
-    CandidType, Principal,
+    CandidType, Nat, Principal,
 };
 use ic_cdk::api::call::{CallResult, RejectionCode};
 use ic_cdk::id;
@@ -21,7 +21,7 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
-use std::convert::TryInto;
+use std::convert::{TryFrom, TryInto};
 
 const CYCLES_FOR_NEW_CANISTER: u64 = 1_000_000_000_000;
 
@@ -30,6 +30,11 @@ const INSTALLATION_TIMEOUT: u64 = 5 * MINUTE;
 
 /// The number of failed installations after which we stop trying to install a release.
 const MAX_FAILED_INSTALLATIONS: u32 = 3;
+
+/// The shortest time between two cycle refills of the same canister, and between two purchases of
+/// cycles for the main canister. Normally a refill is needed every few months. Without this limit,
+/// anything that makes a canister burn cycles is paid by the treasury, hour after hour.
+pub const REFILL_INTERVAL: u64 = DAY;
 
 /// ALPS canister - receives mint notifications to trigger offsetting burns
 pub const ALPS_CANISTER_ID: &str = "jors4-eqaaa-aaaaj-qojiq-cai";
@@ -45,6 +50,41 @@ thread_local! {
     static FAILED_INSTALLATIONS: Cell<u32> = const { Cell::new(0) };
     // Indicates that we have logged already why the upgrade has to wait
     static UPGRADE_POSTPONED: Cell<bool> = const { Cell::new(false) };
+    // When every canister got its last cycle refill; for the main canister: when cycles were bought
+    // for it. Kept in memory only, so it starts from scratch after an upgrade.
+    static LAST_REFILLS: RefCell<HashMap<Principal, u64>> = Default::default();
+    // The canisters with a postponed refill that is logged already
+    static POSTPONED_REFILLS: RefCell<HashSet<Principal>> = Default::default();
+    // The ledger block of a payment for cycles which the cycles minting canister didn't confirm yet
+    static UNCONFIRMED_CYCLE_PAYMENT: Cell<Option<u64>> = const { Cell::new(None) };
+}
+
+/// Tells whether a canister can get cycles now: there is one refill per `REFILL_INTERVAL` only.
+pub fn refill_allowed(canister_id: Principal, now: u64) -> bool {
+    LAST_REFILLS.with(|cell| {
+        cell.borrow()
+            .get(&canister_id)
+            .is_none_or(|last_refill| last_refill + REFILL_INTERVAL <= now)
+    })
+}
+
+pub fn note_refill(canister_id: Principal, now: u64) {
+    LAST_REFILLS.with(|cell| cell.borrow_mut().insert(canister_id, now));
+    POSTPONED_REFILLS.with(|cell| cell.borrow_mut().remove(&canister_id));
+}
+
+/// Returns `true` for the first postponed refill of a canister since its last refill only, so that
+/// it's logged once and not every hour.
+pub fn first_postponed_refill(canister_id: Principal) -> bool {
+    POSTPONED_REFILLS.with(|cell| cell.borrow_mut().insert(canister_id))
+}
+
+pub fn unconfirmed_cycle_payment() -> Option<u64> {
+    UNCONFIRMED_CYCLE_PAYMENT.get()
+}
+
+pub fn set_unconfirmed_cycle_payment(block_index: Option<u64>) {
+    UNCONFIRMED_CYCLE_PAYMENT.set(block_index)
 }
 
 // Returns an error if an upgrade was initiated within the last 5 minutes. If something goes wrong
@@ -331,12 +371,34 @@ pub async fn topup_with_cycles(canister_id: Principal, cycles: u64) -> Result<()
     Ok(())
 }
 
-pub async fn top_up(canister_id: Principal, min_cycle_balance: u64) -> Result<bool, String> {
+/// The outcome of `top_up`.
+#[derive(Debug, PartialEq)]
+pub enum TopUp {
+    NotNeeded,
+    Done,
+    /// The canister is low on cycles, but its last refill is less than `REFILL_INTERVAL` ago.
+    Postponed,
+}
+
+/// The cycle balance of a canister. For a canister we control, the management canister is asked
+/// first: unlike the canister itself, it also answers when the canister has no cycles to answer.
+async fn cycle_balance(canister_id: Principal, controlled: bool) -> Result<u128, String> {
+    let mut status_error = String::new();
+    if controlled {
+        #[derive(Deserialize, CandidType)]
+        struct Status {
+            cycles: Nat,
+        }
+        match management_canister_call::<(Status,)>(canister_id, "canister_status").await {
+            Ok((status,)) => return Ok(u128::try_from(status.cycles.0).unwrap_or(u128::MAX)),
+            Err(err) => status_error = format!(" (its status: {:?})", err),
+        }
+    }
     let result = call_canister_raw(canister_id, "balance", Default::default()).await;
     let bytes = result.map_err(|err| {
         format!(
-            "couldn't get balance from canister {}: {:?}",
-            canister_id, err
+            "couldn't get balance from canister {}: {:?}{}",
+            canister_id, err, status_error
         )
     })?;
     let balance: [u8; 8] = bytes.try_into().map_err(|_| {
@@ -345,13 +407,27 @@ pub async fn top_up(canister_id: Principal, min_cycle_balance: u64) -> Result<bo
             canister_id
         )
     })?;
-    if u64::from_be_bytes(balance) < min_cycle_balance {
-        topup_with_cycles(canister_id, min_cycle_balance)
-            .await
-            .map_err(|err| format!("failed to top up canister {}: {:?}", canister_id, err))?;
-        return Ok(true);
+    Ok(u64::from_be_bytes(balance) as u128)
+}
+
+/// Gives the canister `min_cycle_balance` cycles if it has less than that, but not more often than
+/// once per `REFILL_INTERVAL`. `controlled` tells that the main canister is its controller.
+pub async fn top_up(
+    canister_id: Principal,
+    min_cycle_balance: u64,
+    controlled: bool,
+) -> Result<TopUp, String> {
+    if cycle_balance(canister_id, controlled).await? >= min_cycle_balance as u128 {
+        return Ok(TopUp::NotNeeded);
     }
-    Ok(false)
+    if !refill_allowed(canister_id, time()) {
+        return Ok(TopUp::Postponed);
+    }
+    topup_with_cycles(canister_id, min_cycle_balance)
+        .await
+        .map_err(|err| format!("failed to top up canister {}: {:?}", canister_id, err))?;
+    note_refill(canister_id, time());
+    Ok(TopUp::Done)
 }
 
 pub async fn icrc_transfer(
@@ -433,6 +509,31 @@ mod tests {
         assert!(result.is_err());
         assert_eq!(calls_open(), 0);
         assert!(lock("withdrawal").is_ok());
+    }
+
+    #[test]
+    fn test_refill_limit() {
+        let (bucket, other) = (
+            Principal::from_slice(&[1; 10]),
+            Principal::from_slice(&[2; 10]),
+        );
+        let now = 1000 * DAY;
+        assert!(refill_allowed(bucket, now));
+        note_refill(bucket, now);
+        // One refill per interval and canister
+        assert!(!refill_allowed(bucket, now));
+        assert!(!refill_allowed(bucket, now + REFILL_INTERVAL - 1));
+        assert!(refill_allowed(bucket, now + REFILL_INTERVAL));
+        assert!(refill_allowed(other, now));
+
+        // A postponed refill is reported once, and again only after the next refill
+        assert!(first_postponed_refill(bucket));
+        assert!(!first_postponed_refill(bucket));
+        assert!(first_postponed_refill(other));
+        note_refill(bucket, now + REFILL_INTERVAL);
+        assert!(!refill_allowed(bucket, now + REFILL_INTERVAL + 1));
+        assert!(first_postponed_refill(bucket));
+        assert!(!first_postponed_refill(other));
     }
 
     #[test]
