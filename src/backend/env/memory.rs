@@ -235,7 +235,7 @@ impl Default for Allocator {
 impl Allocator {
     fn get_allocation_length(&self, n: u64) -> u64 {
         let block_size = self.block_size_bytes.max(1);
-        (n + block_size - 1) / block_size * block_size
+        n.div_ceil(block_size) * block_size
     }
 
     fn alloc(&mut self, len: u64) -> Result<u64, String> {
@@ -337,7 +337,7 @@ impl Allocator {
             self.boundary / divisor,
             self.mem_size.as_ref().map(|f| f()).unwrap_or_default() / divisor,
             unit,
-            &self.segments.len(),
+            self.segments.len(),
         )
     }
 

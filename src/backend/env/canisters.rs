@@ -230,7 +230,7 @@ pub async fn install(
     }
 
     let _call = open_call("install_code")?;
-    let result = call(
+    let result = call::<_, ()>(
         Principal::management_canister(),
         "install_code",
         (InstallCodeArgs {
@@ -320,7 +320,7 @@ pub async fn topup_with_cycles(canister_id: Principal, cycles: u64) -> Result<()
         pub canister_id: Principal,
     }
     let _call = open_call("deposit_cycles")?;
-    let result = call_with_payment(
+    let result = call_with_payment::<_, ()>(
         Principal::management_canister(),
         "deposit_cycles",
         (Args { canister_id },),

@@ -413,12 +413,12 @@ pub fn propose(
         &|user| {
             user.governance && user.active_within_weeks(time, 1) && user.balance > token::base()
         },
-        format!("@{} submitted a new proposal", &proposer_name,),
+        format!("@{} submitted a new proposal", proposer_name,),
         Predicate::Proposal(post_id),
     );
     state.logger.info(format!(
         "@{} submitted a new [proposal](#/post/{}).",
-        &proposer_name, post_id
+        proposer_name, post_id
     ));
     Ok(id)
 }

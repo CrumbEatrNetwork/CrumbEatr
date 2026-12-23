@@ -1374,7 +1374,7 @@ impl State {
         if realm.controllers != controllers {
             self.logger.info(format!(
                 "Realm /{} controller list was changed from {:?} to {:?}",
-                name, &realm.controllers, &controllers
+                name, realm.controllers, controllers
             ));
             // Sync controlled_realms: remove realm from old controllers
             for user_id in &realm.controllers {
@@ -1851,7 +1851,7 @@ impl State {
     }
 
     fn critical<T: ToString>(&mut self, message: T) {
-        self.logger.critical(&message.to_string());
+        self.logger.critical(message.to_string());
         self.users.values_mut().for_each(|user| {
             user.notify(format!("CRITICAL SYSTEM ERROR: {}", message.to_string()))
         });
@@ -2557,7 +2557,7 @@ impl State {
                 self.spend_to_user_rewards(
                     *id,
                     controller_revenue,
-                    format!("revenue from realm /{}", &realm_id),
+                    format!("revenue from realm /{}", realm_id),
                 );
                 total_revenue += controller_revenue;
                 items.push((controller_revenue, realm_id.clone(), name.clone()));
@@ -5328,7 +5328,7 @@ pub(crate) mod tests {
     #[test]
     fn test_covered_by_feed() {
         let m = |v: Vec<&str>| v.into_iter().map(|v| v.to_string()).collect();
-        let tests = vec![
+        let tests = [
             (
                 vec![m(vec!["tag1", "tag2"]), m(vec!["tag2", "tag3"])],
                 m(vec!["tag1"]),
@@ -6095,7 +6095,7 @@ pub(crate) mod tests {
             assert!(state.react(p2, post_id, 100, 0).is_ok());
             let reaction_costs_1 = 12;
             let burned_credits_by_reactions = 2 + 3;
-            let mut rewards_from_reactions = 10 + 20;
+            let rewards_from_reactions = 10 + 20;
 
             // try to self upvote (should be a no-op)
             assert!(state.react(p0, post_id, 100, 0).is_err());
@@ -6559,7 +6559,7 @@ pub(crate) mod tests {
         });
 
         // failed attempts don't use up the invite
-        for (user, name, error) in vec![
+        for (user, name, error) in [
             (pr(2), "x", "should be between 2 and 16 characters"),
             (pr(2), "support", "reserved handle"),
             (Principal::anonymous(), "name", "invalid principal"),
