@@ -1,0 +1,39 @@
+name: Idea or feature request
+description: Suggest a change or something new
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for the idea. A few words before you write it down:
+
+        A change to the rules of the platform (prices, limits, rewards, the token, moderation) affects everyone who uses CrumbEatr, so it needs a discussion first and not only code.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What is the problem?
+      description: What can't you do today, or what is harder than it should be?
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What do you suggest?
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: What else did you think of?
+  - type: checkboxes
+    id: rules
+    attributes:
+      label: Rules of the platform
+      options:
+        - label: This changes prices, limits, rewards, the token or moderation.
+  - type: checkboxes
+    id: help
+    attributes:
+      label: Would you work on it?
+      options:
+        - label: I would like to send a pull request for this.

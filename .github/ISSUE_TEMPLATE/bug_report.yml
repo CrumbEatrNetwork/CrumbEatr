@@ -1,0 +1,51 @@
+name: Bug report
+description: Something in CrumbEatr doesn't work the way it should
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for taking the time to report this.
+
+        **Security problems don't belong here.** If the bug could cost someone tokens, ICP or their account, or lets someone do what they shouldn't be able to do, report it privately as described in SECURITY.md.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What did you do, what did you expect and what happened instead?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Go to ...
+        2. Press ...
+        3. See ...
+    validations:
+      required: true
+  - type: dropdown
+    id: where
+    attributes:
+      label: Where did you see it?
+      options:
+        - The live app
+        - A local copy
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: For the live app, the date of "LAST UPGRADE" on the dashboard. For a local copy, the commit.
+  - type: input
+    id: browser
+    attributes:
+      label: Browser and device
+      placeholder: Firefox 133 on Android
+  - type: textarea
+    id: more
+    attributes:
+      label: Anything else?
+      description: Screenshots, messages from the browser console, links to posts.
