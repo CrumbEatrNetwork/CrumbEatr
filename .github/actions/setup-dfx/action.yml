@@ -4,30 +4,15 @@ description: Setup DFX
 runs:
   using: "composite"
   steps:
-    - name: Get DFX version
-      shell: bash
-      run: echo "dfx_version=$(cat dfx.json | jq -r .dfx)" >> "$GITHUB_ENV"
-
-    - name: Cache DFX
-      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-      with:
-        path: /home/runner/.local/share/dfx/bin/dfx
-        key: dfx-cache-${{ env.dfx_version }}
-
+    # fetch-tool.sh checks the download against the hash recorded in it.
     - name: Install DFX
       shell: bash
       run: |
-        if command -v dfx
-        then
-          echo "DFX restored from cache"
-        else
-          echo "DFX not restored from cache, running install script:"
-          DFXVM_INIT_YES=1 DFX_VERSION=${{ env.dfx_version }} sh -ci "$(curl -fsSL https://sdk.dfinity.org/install.sh)"
-          
-          # Add DFX to CrumbEatr GitHub Actions PATH
-          echo "/home/runner/.local/share/dfx/bin" >> $GITHUB_PATH
-          export PATH="/home/runner/.local/share/dfx/bin:$PATH"
-        fi
+        version=$(cat dfx.json | jq -r .dfx)
+        ./fetch-tool.sh "https://github.com/dfinity/sdk/releases/download/$version/dfx-$version-x86_64-linux.tar.gz" \
+          "dfx-$version-x86_64-linux.tar.gz" "$RUNNER_TEMP/dfx.tar.gz"
+        tar -xzf "$RUNNER_TEMP/dfx.tar.gz" -C /usr/local/bin dfx
+        rm "$RUNNER_TEMP/dfx.tar.gz"
         echo "DFX version"
         dfx --version
 

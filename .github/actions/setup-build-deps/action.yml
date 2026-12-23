@@ -4,26 +4,13 @@ description: Setup Build Dependencies
 runs:
   using: "composite"
   steps:
-    - name: Get IC WASM version
-      shell: bash
-      run: echo "ic_wasm_version=$(cat .ic-wasm-version | xargs)" >> "$GITHUB_ENV"
-
-    - name: Cache IC WASM
-      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-      with:
-        path: /usr/local/bin/ic-wasm
-        key: ic-wasm-cache-${{ env.ic_wasm_version }}
-
+    # fetch-tool.sh checks the download against the hash recorded in it.
     - name: Install IC WASM
       shell: bash
       run: |
-        if command -v ic-wasm
-        then
-          echo "IC WASM restored from cache"
-        else
-          echo "IC WASM not restored from cache, downloading:"
-          curl -L https://github.com/dfinity/ic-wasm/releases/download/${{ env.ic_wasm_version }}/ic-wasm-linux64 -o /usr/local/bin/ic-wasm
-          chmod +x /usr/local/bin/ic-wasm
-        fi
+        version=$(cat .ic-wasm-version | xargs)
+        ./fetch-tool.sh "https://github.com/dfinity/ic-wasm/releases/download/$version/ic-wasm-linux64" \
+          "ic-wasm-$version-linux64" /usr/local/bin/ic-wasm
+        chmod +x /usr/local/bin/ic-wasm
         echo "IC WASM version"
         ic-wasm --version
