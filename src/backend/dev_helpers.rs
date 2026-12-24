@@ -131,5 +131,7 @@ candid_guard!(stable_to_heap_guard, "stable_to_heap");
 #[update(guard = "stable_to_heap_guard")]
 // Backup restore method.
 fn stable_to_heap() {
-    stable_to_heap_core();
+    // A restored backup is kept for inspection even if its token balances can't be rebuilt; the
+    // reason is in the logs then.
+    let _ = stable_to_heap_core();
 }

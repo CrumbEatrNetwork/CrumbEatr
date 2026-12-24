@@ -59,9 +59,9 @@ fn reply<T: serde::Serialize>(data: T) {
     reply_raw(serde_json::json!(data).to_string().as_bytes());
 }
 
-fn stable_to_heap_core() {
+fn stable_to_heap_core() -> Result<(), String> {
     STATE.with(|cell| cell.replace(env::memory::stable_to_heap()));
-    mutate(|state| state.load());
+    mutate(|state| state.load())
 }
 
 fn optional(s: String) -> Option<String> {

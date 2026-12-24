@@ -29,7 +29,7 @@ use std::time::Duration;
 #[init]
 fn init() {
     mutate(|state| {
-        state.load();
+        state.load().expect("couldn't load the state");
         state.last_weekly_chores = time();
         state.last_daily_chores = time();
         state.last_hourly_chores = time();
@@ -90,10 +90,12 @@ fn post_upgrade() {
     }
 
     // 2. Memory restoration
-    stable_to_heap_core();
+    // Without token balances the upgrade doesn't go through, and the previous version keeps
+    // running with its own.
+    stable_to_heap_core().expect("couldn't load the state");
 
     // 3. State load (moved before fixtures for safety)
-    mutate(|state| state.load());
+    mutate(|state| state.load()).expect("couldn't load the state");
 
     // 4. Sync fixtures
     sync_post_upgrade_fixtures();

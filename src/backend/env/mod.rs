@@ -1018,9 +1018,11 @@ impl State {
         result
     }
 
-    pub fn load(&mut self) {
+    /// Prepares the state for work after an installation. Fails if the token balances can't be
+    /// rebuilt from the ledger; they are left as they were in this case.
+    pub fn load(&mut self) -> Result<(), String> {
         assets::load();
-        match token::balances_from_ledger(&self.ledger) {
+        let result = match token::balances_from_ledger(&self.ledger) {
             Ok(balances) => {
                 for user in self.users.values_mut() {
                     user.balance = balances
@@ -1037,11 +1039,14 @@ impl State {
                 // Initialize max holder cache for RBC calculations
                 // Must be after balance sync so total_balance() returns correct values
                 self.update_max_holder();
+                Ok(())
             }
-            Err(err) => self
-                .logger
-                .critical(format!("the token ledger is inconsistent: {}", err)),
-        }
+            Err(err) => {
+                let message = format!("the token ledger is inconsistent: {}", err);
+                self.logger.critical(message.clone());
+                Err(message)
+            }
+        };
         if !self.realms.contains_key(CONFIG.dao_realm) {
             self.realms.insert(
                 CONFIG.dao_realm.to_string(),
@@ -1055,6 +1060,7 @@ impl State {
         }
         self.last_upgrade = time();
         self.last_hourly_chores = time();
+        result
     }
 
     pub fn realms_posts(
@@ -6518,11 +6524,60 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn test_load_needs_token_balances() {
+        STATE.with(|cell| {
+            cell.replace(Default::default());
+            let state = &mut *cell.borrow_mut();
+            let transaction = |from, to, amount, kind| Transaction {
+                timestamp: 0,
+                from: account(from),
+                to: account(to),
+                amount,
+                fee: 0,
+                memo: None,
+                kind: Some(kind),
+            };
+            let minter = Principal::anonymous();
+            let id = create_user(state, pr(1));
+
+            // an empty ledger and a ledger with a mint both give balances
+            assert_eq!(state.load(), Ok(()));
+            state.ledger.push(transaction(
+                minter,
+                pr(1),
+                1000,
+                token::TransactionKind::Mint,
+            ));
+            assert_eq!(state.load(), Ok(()));
+            assert_eq!(state.balances.get(&account(pr(1))), Some(&1000));
+            assert_eq!(state.users.get(&id).unwrap().balance, 1000);
+
+            // a transfer of more than the account has ever received
+            state.ledger.push(transaction(
+                pr(1),
+                pr(2),
+                5000,
+                token::TransactionKind::Transfer,
+            ));
+            assert_eq!(
+                state.load(),
+                Err(
+                    "the token ledger is inconsistent: insufficient funds at tx 1: 1000 < 5000"
+                        .into()
+                )
+            );
+            // the balances are not replaced by a part of them
+            assert_eq!(state.balances.get(&account(pr(1))), Some(&1000));
+            assert_eq!(state.balances.get(&account(pr(2))), None);
+        })
+    }
+
+    #[test]
     fn test_arbiters() {
         STATE.with(|cell| {
             cell.replace(Default::default());
             let state = &mut *cell.borrow_mut();
-            state.load();
+            state.load().unwrap();
 
             assert!(state.realms.contains_key(CONFIG.dao_realm));
             assert!(state
