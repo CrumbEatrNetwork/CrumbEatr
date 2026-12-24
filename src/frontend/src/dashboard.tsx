@@ -269,23 +269,24 @@ export const Dashboard = ({}) => {
                 <hr />
                 {logSelector}
                 <hr />
-                <Content
-                    linksOnly={true}
-                    classNameArg="logs"
-                    value={logs
-                        .filter(
-                            ({ level }) =>
-                                (tab == 0 && level == "INFO") ||
-                                (tab > 0 && level != "INFO"),
-                        )
-                        .map(
-                            ({ timestamp, level, message }) =>
-                                `\`${shortDate(
+                {logs
+                    .filter(
+                        ({ level }) =>
+                            (tab == 0 && level == "INFO") ||
+                            (tab > 0 && level != "INFO"),
+                    )
+                    .map(({ timestamp, level, message }, i) => (
+                        <React.Fragment key={i}>
+                            {i > 0 && <hr />}
+                            <Content
+                                linksOnly={true}
+                                classNameArg="logs"
+                                value={`\`${shortDate(
                                     new Date(Number(timestamp) / 1000000),
-                                )}\`: ${level2icon(level)} ${message}`,
-                        )
-                        .join("\n- - -\n")}
-                />
+                                )}\`: ${level2icon(level)} ${message}`}
+                            />
+                        </React.Fragment>
+                    ))}
             </div>
         </>
     );

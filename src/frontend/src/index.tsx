@@ -21,6 +21,8 @@ import {
     HeadBar,
     setTitle,
     currentRealm,
+    ErrorBoundary,
+    DisplayFailed,
 } from "./common";
 import { Settings } from "./settings";
 import { ApiGenerator } from "./api";
@@ -76,7 +78,9 @@ const renderFrame = (content: React.ReactNode) => {
     let frame = document.createElement("div");
     frame.dataset.hash = location.hash;
     stack.appendChild(frame);
-    createRoot(frame).render(content);
+    createRoot(frame).render(
+        <ErrorBoundary fallback={<DisplayFailed />}>{content}</ErrorBoundary>,
+    );
 };
 
 const App = () => {

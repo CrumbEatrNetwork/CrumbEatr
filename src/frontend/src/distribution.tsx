@@ -41,10 +41,9 @@ export const Distribution = () => {
                         <div className="stands_out" key={i}>
                             <h2>{summary.title}</h2>
                             <Content post={false} value={summary.description} />
-                            <Content
-                                post={false}
-                                value={summary.items.join("\n\n")}
-                            />
+                            {summary.items.map((item, j) => (
+                                <Content key={j} post={false} value={item} />
+                            ))}
                         </div>
                     ))}
             </div>

@@ -1,6 +1,12 @@
 import * as React from "react";
 import ReactMarkdown from "react-markdown";
-import { ArrowDown, externalImages, RealmSpan, timeAgo } from "./common";
+import {
+    ArrowDown,
+    ErrorBoundary,
+    externalImages,
+    RealmSpan,
+    timeAgo,
+} from "./common";
 import remarkGfm from "remark-gfm";
 import { BlogTitle } from "./types";
 import { previewImg } from "./image_preview";
@@ -27,15 +33,194 @@ const splitParagraphsAndPics = (
     return result;
 };
 
-const linkOrImageExp = /(!?\[.*?\]\(.*?\)|```.+?```|`.+?`)/gs;
+// Splits a text into links, images and code (odd positions) and the text between them (even
+// positions), reading it once from left to right.
+const splitLinksAndCode = (text: string) => {
+    const parts = [];
+    let last = 0;
+    let noLink = false;
+    let noBlock = false;
+    let noCode = false;
+    for (let i = 0; i < text.length; i++) {
+        const char = text[i];
+        let end = -1;
+        if (char == "[" || (char == "!" && text[i + 1] == "[")) {
+            if (noLink) continue;
+            const middle = text.indexOf("](", char == "[" ? i + 1 : i + 2);
+            const close = middle < 0 ? -1 : text.indexOf(")", middle + 2);
+            if (close < 0) {
+                noLink = true;
+                continue;
+            }
+            end = close + 1;
+        } else if (char == "`") {
+            if (!noBlock && text.startsWith("```", i)) {
+                const close = text.indexOf("```", i + 4);
+                if (close < 0) noBlock = true;
+                else end = close + 3;
+            }
+            if (end < 0) {
+                if (noCode) continue;
+                const close = text.indexOf("`", i + 2);
+                if (close < 0) {
+                    noCode = true;
+                    continue;
+                }
+                end = close + 1;
+            }
+        } else continue;
+        parts.push(text.slice(last, i), text.slice(i, end));
+        last = end;
+        i = end - 1;
+    }
+    parts.push(text.slice(last));
+    return parts;
+};
+
 const linkTagsAndUsers = (mdString: string) =>
-    mdString
-        .split(linkOrImageExp)
-        .map((part) => {
-            if (part.match(linkOrImageExp)) return part;
-            return linkTagsAndUsersPart(part);
-        })
+    splitLinksAndCode(mdString)
+        .map((part, i) => (i % 2 ? part : linkTagsAndUsersPart(part)))
         .join("");
+
+// The characters markdown and links are written with.
+const MARKUP = "[]()*_`>#+|~<&\\!-@$/:";
+const WORD = /[-.\w+]/;
+const PUNCTUATION = "!\"&'),.:;<>?]}*_~";
+const LETTER_OR_DIGIT = /[\p{Letter}\p{Number}]/u;
+// Texts with more markup than this are shown as written.
+const MAX_MARKUP_CHARACTERS = 2000;
+const MAX_LIST_AND_QUOTE_MARKS = 500;
+const MAX_NESTING = 20;
+const MAX_LINE_BREAKS = 1000;
+const MAX_WORD_LENGTH = 1000;
+const MAX_PUNCTUATION_LENGTH = 200;
+// The same for one paragraph: brackets and tags without their other half, marks that start
+// emphasis, and the length of the text of a link.
+const MAX_UNPAIRED = 20;
+const MAX_EMPHASIS_MARKS = 150;
+const MAX_LINK_TEXT_LENGTH = 1000;
+
+// Tells if a text is shown as written instead of as markdown.
+const plainTextOnly = (text: string) => {
+    let markup = 0;
+    let marks = 0;
+    let lineBreaks = 0;
+    let wordLength = 0;
+    // Punctuation in a row, with character references like &amp; in it.
+    let punctuation = 0;
+    let reference = false;
+    let unclosedTags = 0;
+    // Square brackets of the paragraph that are still open, and closing ones without an opening one.
+    let open = 0;
+    let unopened = 0;
+    // Where the link text that is still open starts, the brackets open in it, and if it can end.
+    let linkStart = -1;
+    let linkDepth = 0;
+    let linkEnds = true;
+    // The marks of the paragraph that can start emphasis.
+    let emphasis = 0;
+    // The list and quote marks the line starts with, and the mark of a separator line ("- - -").
+    let marksInLine = 0;
+    let separator = "";
+    let lineStart = true;
+    let emptyLine = true;
+    const ends = (char: string) =>
+        char == " " || char == "\t" || char == "\n" || char == undefined;
+    for (let i = 0; i <= text.length; i++) {
+        const char = text[i];
+        wordLength = WORD.test(char) ? wordLength + 1 : 0;
+        reference = char == "&" || (reference && /[a-z]/i.test(char || " "));
+        punctuation =
+            reference || PUNCTUATION.includes(char || " ")
+                ? punctuation + 1
+                : 0;
+        if (punctuation > MAX_PUNCTUATION_LENGTH) return true;
+        if (char == "\n" || char == undefined) {
+            // A line of nothing but the same three or more marks is a separator, not a list.
+            if (!separator || marksInLine < 3) {
+                marks += marksInLine;
+                if (
+                    marksInLine > MAX_NESTING ||
+                    marks > MAX_LIST_AND_QUOTE_MARKS
+                )
+                    return true;
+            }
+            if (++lineBreaks > MAX_LINE_BREAKS + 1) return true;
+            // An empty line ends the paragraph.
+            if (emptyLine) {
+                open = unopened = emphasis = 0;
+                linkStart = -1;
+            }
+            lineStart = true;
+            emptyLine = true;
+            marksInLine = 0;
+            separator = "";
+            continue;
+        }
+        if (linkStart >= 0 && i - linkStart > MAX_LINK_TEXT_LENGTH) return true;
+        if (char == " " || char == "\t") continue;
+        emptyLine = false;
+        if (wordLength > MAX_WORD_LENGTH) return true;
+        // Web addresses without "http" count as markup too.
+        const counted =
+            MARKUP.includes(char) ||
+            (char == "." && text.slice(i - 3, i).toLowerCase() == "www");
+        if (counted && ++markup > MAX_MARKUP_CHARACTERS) return true;
+        if (char == "[") {
+            if (++open > MAX_NESTING) return true;
+            if (linkStart < 0) {
+                linkStart = i;
+                linkDepth = 0;
+                linkEnds = true;
+            }
+            linkDepth++;
+        } else if (char == "]") {
+            if (open > 0) open--;
+            else if (++unopened > MAX_UNPAIRED) return true;
+            // A link text with code, a tag or another link in it is taken to go on.
+            if (linkDepth > 1 && text[i + 1] == "(") linkEnds = false;
+            if (linkEnds && text[i - 1] != "\\" && --linkDepth == 0)
+                linkStart = -1;
+        } else if (char == "`") linkEnds = false;
+        else if (char == "<") {
+            linkEnds = false;
+            const next = text[i + 1];
+            if ((next == "!" || next == "?") && ++unclosedTags > MAX_UNPAIRED)
+                return true;
+        } else if (
+            (char == "*" || char == "_" || char == "~") &&
+            text[i - 1] != char
+        ) {
+            // Marks start emphasis at the start of a word.
+            let j = i + 1;
+            while (text[j] == char) j++;
+            if (!LETTER_OR_DIGIT.test(text[i - 1] || " ") && !ends(text[j])) {
+                emphasis += j - i;
+                if (emphasis > MAX_EMPHASIS_MARKS) return true;
+            }
+        }
+        if (!lineStart) continue;
+        let mark = char == ">" || ("-+*".includes(char) && ends(text[i + 1]));
+        if (!mark && char >= "0" && char <= "9") {
+            let j = i + 1;
+            while (text[j] >= "0" && text[j] <= "9") j++;
+            mark = (text[j] == "." || text[j] == ")") && ends(text[j + 1]);
+            if (mark) {
+                i = j;
+                if (++markup > MAX_MARKUP_CHARACTERS) return true;
+            }
+        }
+        if (mark) {
+            const sameMark = marksInLine == 0 || separator == char;
+            separator = (char == "-" || char == "*") && sameMark ? char : "";
+            marksInLine++;
+        } else {
+            lineStart = false;
+            separator = "";
+        }
+    }
+    return false;
+};
 
 const linkTokenExp =
     /(?<=\s|\(|^)(\/|\$[\p{Letter}\p{Mark}]|#|@)[\p{Letter}\p{Mark}|\d|\-|_|\.]*[\p{Letter}\p{Mark}|\d]/gu;
@@ -63,7 +248,7 @@ const linkTagsAndUsersPart = (value: string) => {
     return result.join("");
 };
 
-export const Content = ({
+const MarkdownContent = ({
     post,
     blogTitle,
     value = "",
@@ -156,6 +341,49 @@ export const Content = ({
             </>
         );
     }, [value, extValue, urls, collapse, linksOnly]);
+};
+
+// A text as it was written.
+const PlainText = ({
+    value,
+    collapse,
+    classNameArg,
+}: {
+    value: string;
+    collapse?: boolean;
+    classNameArg?: string;
+}) => {
+    const cutPos = value.indexOf(CUT);
+    const shortened = collapse && cutPos >= 0;
+    return (
+        <div
+            className={`selectable ${classNameArg || ""}`}
+            style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}
+        >
+            {shortened ? value.slice(0, cutPos) : value}
+            {shortened && <ArrowDown />}
+        </div>
+    );
+};
+
+export const Content = (
+    props: React.ComponentProps<typeof MarkdownContent>,
+) => {
+    const value = props.value || "";
+    const plainText = (
+        <PlainText
+            value={value}
+            collapse={props.collapse}
+            classNameArg={props.classNameArg}
+        />
+    );
+    if (plainTextOnly(value)) return plainText;
+    // A text that can't be displayed as markdown is shown as written.
+    return (
+        <ErrorBoundary fallback={plainText} resetKey={value}>
+            <MarkdownContent {...props} />
+        </ErrorBoundary>
+    );
 };
 
 // The markdown parser removes escapes from URLs and encodes special characters.
@@ -604,7 +832,8 @@ const Tweet = ({
 
 const setDimensions = (props: any) => {
     const maxHeight = Math.ceil(window.innerHeight / 3);
-    const [width, height] = (props.alt.match(/\d+x\d+/) || [
+    // The size, like 800x600, starts where a number starts.
+    const [width, height] = (props.alt.match(/(?<!\d)\d+x\d+/) || [
         `${window.innerWidth}x${maxHeight}`,
     ])[0].split("x");
     props.width = parseInt(width);

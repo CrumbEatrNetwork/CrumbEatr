@@ -196,6 +196,38 @@ export const Unauthorized = () => (
     </div>
 );
 
+// Shows `fallback` in place of content that fails to display.
+export class ErrorBoundary extends React.Component<
+    {
+        fallback: React.ReactNode;
+        // The content gets another try when this value changes.
+        resetKey?: unknown;
+        children?: React.ReactNode;
+    },
+    { failed: boolean }
+> {
+    override state = { failed: false };
+
+    static getDerivedStateFromError() {
+        return { failed: true };
+    }
+
+    override componentDidUpdate(previous: { resetKey?: unknown }) {
+        if (this.state.failed && previous.resetKey !== this.props.resetKey)
+            this.setState({ failed: false });
+    }
+
+    override render() {
+        return this.state.failed ? this.props.fallback : this.props.children;
+    }
+}
+
+export const DisplayFailed = () => (
+    <div className="text_centered vertically_spaced">
+        This page couldn't be displayed. Please reload it.
+    </div>
+);
+
 export const bigScreen = () => window.innerWidth >= 1024;
 
 export const HeadBar = ({
