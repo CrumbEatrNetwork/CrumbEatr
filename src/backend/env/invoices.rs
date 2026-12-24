@@ -167,7 +167,16 @@ impl Invoices {
                 let surcharge = Tokens::from_e8s(surcharge_e8s);
                 let sub_account = invoice.sub_account;
                 spawn(async move {
-                    let _ = transfer(alps_account, surcharge, Memo(1000), Some(sub_account)).await;
+                    if let Err(err) =
+                        transfer(alps_account, surcharge, Memo(1000), Some(sub_account)).await
+                    {
+                        mutate(|state| {
+                            state.logger.error(format!(
+                                "The surcharge of a credit purchase wasn't transferred: {}",
+                                err
+                            ))
+                        });
+                    }
                 });
             }
         }
@@ -186,7 +195,14 @@ impl Invoices {
                 Some(invoice.sub_account),
             );
             spawn(async {
-                let _ = future.await;
+                if let Err(err) = future.await {
+                    mutate(|state| {
+                        state.logger.error(format!(
+                            "The rest of a payment for credits wasn't returned: {}",
+                            err
+                        ))
+                    });
+                }
             });
         }
 

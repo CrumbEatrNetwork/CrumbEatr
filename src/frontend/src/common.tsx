@@ -230,6 +230,15 @@ export const DisplayFailed = () => (
 
 export const bigScreen = () => window.innerWidth >= 1024;
 
+// A part of an address that can't be decoded is used as it is.
+export const tryDecode = (decode: (text: string) => string, text: string) => {
+    try {
+        return decode(text);
+    } catch (_) {
+        return text;
+    }
+};
+
 export const HeadBar = ({
     title,
     shareLink,

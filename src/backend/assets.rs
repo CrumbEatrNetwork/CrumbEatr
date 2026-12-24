@@ -278,3 +278,19 @@ fn test_assets() {
         cfg!(feature = "staging")
     );
 }
+
+#[test]
+fn test_token_supply_pages() {
+    load();
+    assert!(asset("/api/v1/total_supply").is_none());
+
+    export_token_supply(43_671_225);
+    let (headers, supply) = asset("/api/v1/total_supply").unwrap();
+    assert_eq!(headers[0].1, "application/json");
+    assert_eq!(supply.as_slice(), b"436712.25");
+    let (_, maximum) = asset("/api/v1/maximum_supply").unwrap();
+    assert_eq!(
+        String::from_utf8(maximum.to_vec()).unwrap(),
+        format!("{}", CONFIG.maximum_supply / token::base())
+    );
+}

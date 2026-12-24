@@ -385,6 +385,8 @@ pub struct State {
 thread_local! {
     // The chores that were started and didn't come to an end yet.
     static UNFINISHED_CHORES: RefCell<Vec<&'static str>> = Default::default();
+    // Set while the last attempt to refresh the ICP/XDR rate has failed.
+    static XDR_RATE_IS_OLD: Cell<bool> = Default::default();
 }
 
 #[derive(Default, Deserialize, Serialize)]
@@ -2438,8 +2440,28 @@ impl State {
     }
 
     pub async fn fetch_xdr_rate() {
-        if let Ok(e8s_for_one_xdr) = invoices::get_xdr_in_e8s().await {
-            mutate(|state| state.e8s_for_one_xdr = e8s_for_one_xdr);
+        let result = invoices::get_xdr_in_e8s().await;
+        mutate(|state| state.take_xdr_rate(result));
+    }
+
+    /// Takes over a fresh rate. Without one the last rate stays in use; this is reported once and
+    /// not again with every further attempt.
+    fn take_xdr_rate(&mut self, result: Result<u64, String>) {
+        match result {
+            Ok(e8s_for_one_xdr) => {
+                self.e8s_for_one_xdr = e8s_for_one_xdr;
+                if XDR_RATE_IS_OLD.replace(false) {
+                    self.logger.info("The ICP/XDR rate is up to date again.");
+                }
+            }
+            Err(err) => {
+                if !XDR_RATE_IS_OLD.replace(true) {
+                    self.logger.warn(format!(
+                        "The ICP/XDR rate couldn't be refreshed, the last one stays in use: {}",
+                        err
+                    ));
+                }
+            }
         }
     }
 
@@ -6521,6 +6543,43 @@ pub(crate) mod tests {
             assert!(result.is_err());
             assert_eq!(result.unwrap_err(), "feed size limit exceeded");
         })
+    }
+
+    #[test]
+    fn test_xdr_rate() {
+        let state = &mut State::default();
+        let entries = |state: &State, level: &str| {
+            state
+                .logger
+                .events
+                .get(level)
+                .map(|list| list.len())
+                .unwrap_or_default()
+        };
+
+        state.take_xdr_rate(Ok(5));
+        assert_eq!(state.e8s_for_one_xdr, 5);
+        assert_eq!((entries(state, "WARN"), entries(state, "INFO")), (0, 0));
+
+        // The last rate stays, and the failure is reported once
+        state.take_xdr_rate(Err("no answer".into()));
+        state.take_xdr_rate(Err("no answer".into()));
+        state.take_xdr_rate(Err("no answer".into()));
+        assert_eq!(state.e8s_for_one_xdr, 5);
+        assert_eq!((entries(state, "WARN"), entries(state, "INFO")), (1, 0));
+        assert!(state.logger.events["WARN"][0]
+            .message
+            .ends_with("no answer"));
+
+        state.take_xdr_rate(Ok(7));
+        state.take_xdr_rate(Ok(8));
+        assert_eq!(state.e8s_for_one_xdr, 8);
+        assert_eq!((entries(state, "WARN"), entries(state, "INFO")), (1, 1));
+
+        // The next failure is a new one
+        state.take_xdr_rate(Err("no answer".into()));
+        assert_eq!(state.e8s_for_one_xdr, 8);
+        assert_eq!((entries(state, "WARN"), entries(state, "INFO")), (2, 1));
     }
 
     #[test]

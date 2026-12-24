@@ -1394,6 +1394,21 @@ pub fn transaction_to_block(tx: &Transaction, index: u64) -> Value {
     ])
 }
 
+/// Returns the part of the ledger a request asks for. It's empty if the request starts behind the
+/// last entry: readers that follow the ledger ask for the next entry before it exists.
+fn requested_range(
+    start: u128,
+    length: u128,
+    ledger_len: usize,
+    max_length: usize,
+) -> std::ops::Range<usize> {
+    let start = usize::try_from(start).unwrap_or(usize::MAX).min(ledger_len);
+    let length = usize::try_from(length)
+        .unwrap_or(usize::MAX)
+        .min(max_length);
+    start..start.saturating_add(length).min(ledger_len)
+}
+
 pub fn icrc3_get_blocks(reqs: Vec<GetBlocksRequest>) -> GetBlocksResponse {
     // Kong sends a vector with one request, so we process the first one
     let req = reqs.first().cloned().unwrap_or(GetBlocksRequest {
@@ -1402,13 +1417,12 @@ pub fn icrc3_get_blocks(reqs: Vec<GetBlocksRequest>) -> GetBlocksResponse {
     });
 
     read(|state| {
-        let start = req.start as usize;
-        let length = std::cmp::min(req.length as usize, 2000); // Max 2000 blocks per request
-
         let ledger_len = state.ledger.len();
-        let end = std::cmp::min(start + length, ledger_len);
+        // Max 2000 blocks per request
+        let range = requested_range(req.start, req.length, ledger_len, 2000);
+        let start = range.start;
 
-        let blocks: Vec<Value> = state.ledger[start..end]
+        let blocks: Vec<Value> = state.ledger[range]
             .iter()
             .enumerate()
             .filter(|(i, _)| {
@@ -1420,7 +1434,7 @@ pub fn icrc3_get_blocks(reqs: Vec<GetBlocksRequest>) -> GetBlocksResponse {
             .collect();
 
         GetBlocksResponse {
-            first_index: start as u128,
+            first_index: req.start,
             chain_length: ledger_len as u64,
             certificate: None, // Simple implementation without certification
             blocks,
@@ -1661,13 +1675,12 @@ fn transaction_to_icrc3(tx: &Transaction) -> Icrc3Transaction {
 
 pub fn get_transactions(req: GetTransactionsRequest) -> GetTransactionsResponse {
     read(|state| {
-        let start = req.start as usize;
-        let length = std::cmp::min(req.length as usize, 2000); // Max 2000 transactions per request
-
         let ledger_len = state.ledger.len();
-        let end = std::cmp::min(start + length, ledger_len);
+        // Max 2000 transactions per request
+        let range = requested_range(req.start, req.length, ledger_len, 2000);
+        let start = range.start;
 
-        let transactions: Vec<Icrc3Transaction> = state.ledger[start..end]
+        let transactions: Vec<Icrc3Transaction> = state.ledger[range]
             .iter()
             .enumerate()
             .filter(|(idx, _)| {
@@ -1679,7 +1692,7 @@ pub fn get_transactions(req: GetTransactionsRequest) -> GetTransactionsResponse 
             .collect();
 
         GetTransactionsResponse {
-            first_index: start as u128,
+            first_index: req.start,
             log_length: ledger_len as u128,
             transactions,
             archived_transactions: vec![], // No archiving in simple implementation
@@ -2103,6 +2116,80 @@ mod tests {
             response(1_000_000),
             Icrc21ConsentMessageResponse::Err(_)
         ));
+    }
+
+    #[test]
+    fn test_requested_range() {
+        // inside the ledger
+        assert_eq!(requested_range(0, 3, 10, 2000), 0..3);
+        assert_eq!(requested_range(7, 3, 10, 2000), 7..10);
+        // more than there is
+        assert_eq!(requested_range(7, 5, 10, 2000), 7..10);
+        assert_eq!(requested_range(0, 5000, 3000, 2000), 0..2000);
+        // nothing was asked for
+        assert_eq!(requested_range(4, 0, 10, 2000), 4..4);
+        // the next entry doesn't exist yet
+        assert_eq!(requested_range(10, 5, 10, 2000), 10..10);
+        // behind the last entry
+        assert_eq!(requested_range(11, 5, 10, 2000), 10..10);
+        assert_eq!(requested_range(999_999, 5, 10, 2000), 10..10);
+        assert_eq!(requested_range(5, 5, 0, 2000), 0..0);
+        // numbers that don't fit
+        assert_eq!(requested_range(u128::MAX, u128::MAX, 10, 2000), 10..10);
+        assert_eq!(requested_range(1 << 32, 5, 10, 2000), 10..10);
+        assert_eq!(requested_range((1 << 32) + 2, 5, 10, 2000), 10..10);
+        assert_eq!(requested_range(2, u128::MAX, 10, 2000), 2..10);
+        assert_eq!(requested_range(2, 1 << 32, 10, 2000), 2..10);
+    }
+
+    #[test]
+    fn test_ledger_pages() {
+        crate::mutate(|state| {
+            *state = State::default();
+            state.minting_mode = true;
+            for i in 10..15 {
+                mint(state, account(pr(i)), 1000);
+            }
+            state.minting_mode = false;
+            assert_eq!(state.ledger.len(), 5);
+        });
+        let blocks = |start, length| icrc3_get_blocks(vec![GetBlocksRequest { start, length }]);
+        let transactions =
+            |start, length| get_transactions(GetTransactionsRequest { start, length });
+
+        for (start, length, expected) in [
+            (0, 2, 2),
+            (0, 100, 5),
+            (3, 100, 2),
+            (4, 1, 1),
+            (2, 0, 0),
+            // the next entry doesn't exist yet
+            (5, 100, 0),
+            // behind the last entry
+            (6, 100, 0),
+            (999_999, 5, 0),
+            (1 << 32, 5, 0),
+            (u128::MAX, u128::MAX, 0),
+        ] {
+            let response = blocks(start, length);
+            assert_eq!(response.blocks.len(), expected, "blocks from {start}");
+            assert_eq!(response.first_index, start);
+            assert_eq!(response.chain_length, 5);
+
+            let response = transactions(start, length);
+            assert_eq!(
+                response.transactions.len(),
+                expected,
+                "transactions from {start}"
+            );
+            assert_eq!(response.first_index, start);
+            assert_eq!(response.log_length, 5);
+        }
+
+        // an empty list of requests
+        let response = icrc3_get_blocks(Default::default());
+        assert!(response.blocks.is_empty());
+        assert_eq!(response.chain_length, 5);
     }
 
     #[test]

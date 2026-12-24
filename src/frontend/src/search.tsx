@@ -1,5 +1,5 @@
 import * as React from "react";
-import { Loading, ShareButton } from "./common";
+import { Loading, ShareButton, tryDecode } from "./common";
 import { PostId, UserId } from "./types";
 
 type SearchResult = {
@@ -13,7 +13,7 @@ type SearchResult = {
 export const Search = ({ initQuery }: { initQuery?: string }) => {
     const [hint, setHint] = React.useState(false);
     const [query, setTerm] = React.useState(
-        decodeURIComponent(initQuery || ""),
+        tryDecode(decodeURIComponent, initQuery || ""),
     );
     const [results, setResults] = React.useState<SearchResult[]>([]);
     const [timer, setTimer] = React.useState<any>(null);

@@ -38,6 +38,7 @@ fn init() {
             user.dev = true;
         }
     });
+    assets::export_token_supply(env::token::icrc1_total_supply());
     set_timer(Duration::from_millis(0), || {
         spawn(State::fetch_xdr_rate());
     });
@@ -96,6 +97,9 @@ fn post_upgrade() {
 
     // 3. State load (moved before fixtures for safety)
     mutate(|state| state.load()).expect("couldn't load the state");
+
+    // The pages with the token supply are not a part of the saved state.
+    assets::export_token_supply(env::token::icrc1_total_supply());
 
     // 4. Sync fixtures
     sync_post_upgrade_fixtures();

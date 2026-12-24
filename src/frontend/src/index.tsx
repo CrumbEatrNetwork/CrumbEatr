@@ -23,6 +23,7 @@ import {
     currentRealm,
     ErrorBoundary,
     DisplayFailed,
+    tryDecode,
 } from "./common";
 import { Settings } from "./settings";
 import { ApiGenerator } from "./api";
@@ -49,7 +50,7 @@ const REFRESH_RATE_SECS = 10 * 60;
 const parseHash = (): string[] => {
     const parts = window.location.hash.replace("#", "").split("/");
     parts.shift();
-    return parts.map(decodeURI);
+    return parts.map((part) => tryDecode(decodeURI, part));
 };
 
 const headerRoot = createRoot(document.getElementById("header") as Element);
@@ -201,7 +202,9 @@ const App = () => {
     } else if (handler == "invites") {
         content = auth(<Invites />);
     } else if (handler == "feed") {
-        const params = param.split(/\+/).map(decodeURIComponent);
+        const params = param
+            .split(/\+/)
+            .map((tag) => tryDecode(decodeURIComponent, tag));
         content = <Feed params={params} />;
     } else if (handler == "thread") {
         content = <Thread id={parseInt(param)} />;
