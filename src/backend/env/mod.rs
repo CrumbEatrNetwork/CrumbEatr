@@ -415,6 +415,12 @@ impl Logger {
         self.log(message, "INFO".to_string());
     }
 
+    /// The regular reports about archived posts have a list of their own, so that they don't
+    /// push other entries out of the log.
+    pub fn archiving<T: ToString>(&mut self, message: T) {
+        self.log(message, "ARCHIVING".to_string());
+    }
+
     pub fn log<T: ToString>(&mut self, message: T, level: String) {
         let event = Event {
             timestamp: time(),
@@ -4049,6 +4055,23 @@ pub(crate) mod tests {
             assert_eq!(voters.len(), 1);
             assert_eq!(*voters.get(&1).unwrap(), (2 << 2) * 10000);
         })
+    }
+
+    #[test]
+    fn test_archiving_log() {
+        let mut logger = Logger::default();
+        logger.debug("Upgrade succeeded");
+        for i in 0..400 {
+            logger.archiving(format!("`{}` posts archived", i));
+        }
+        // The reports have a list of their own with the last 300 of them.
+        assert_eq!(logger.events.len(), 2);
+        assert_eq!(logger.events["DEBUG"].len(), 1);
+        let reports = &logger.events["ARCHIVING"];
+        assert_eq!(reports.len(), 300);
+        assert_eq!(reports[0].message, "`100` posts archived");
+        assert_eq!(reports[299].message, "`399` posts archived");
+        assert!(reports.iter().all(|event| event.level == "ARCHIVING"));
     }
 
     #[test]

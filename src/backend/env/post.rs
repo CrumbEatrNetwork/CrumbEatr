@@ -912,7 +912,7 @@ pub fn archive_cold_posts(state: &mut State, max_posts_in_heap: usize) -> Result
 
     state.backup_exists = false;
 
-    state.logger.debug(format!(
+    state.logger.archiving(format!(
         "`{}` posts archived (posts still in heap: `{}`, instructions used: `{}B`)",
         archived_posts,
         state.posts.len(),

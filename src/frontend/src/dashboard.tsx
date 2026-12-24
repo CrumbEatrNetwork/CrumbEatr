@@ -47,6 +47,17 @@ type Log = {
 
 const TAB_KEY = "logs_tab";
 
+// The regular reports about archived posts have a tab of their own.
+const isArchivingReport = ({ level, message }: Log) =>
+    level == "ARCHIVING" ||
+    (level == "DEBUG" && /^`\d+` posts archived/.test(message));
+
+const TABS: [string, (log: Log) => boolean][] = [
+    ["SOCIAL", ({ level }) => level == "INFO"],
+    ["TECHNICAL", (log) => log.level != "INFO" && !isArchivingReport(log)],
+    ["ARCHIVING", isArchivingReport],
+];
+
 export const Dashboard = ({}) => {
     const [logs, setLogs] = React.useState<Log[]>([]);
     const [tab, setTab] = React.useState(
@@ -68,7 +79,7 @@ export const Dashboard = ({}) => {
 
     const logSelector = (
         <div className="text_centered vertically_spaced">
-            {["SOCIAL", "TECHNICAL"].map((label, i) => (
+            {TABS.map(([label], i) => (
                 <button
                     key={label}
                     onClick={() => {
@@ -270,11 +281,7 @@ export const Dashboard = ({}) => {
                 {logSelector}
                 <hr />
                 {logs
-                    .filter(
-                        ({ level }) =>
-                            (tab == 0 && level == "INFO") ||
-                            (tab > 0 && level != "INFO"),
-                    )
+                    .filter((TABS[tab] || TABS[1])[1])
                     .map(({ timestamp, level, message }, i) => (
                         <React.Fragment key={i}>
                             {i > 0 && <hr />}
@@ -308,6 +315,7 @@ const level2icon = (level: string) => {
         case "INFO":
             return "";
         case "DEBUG":
+        case "ARCHIVING":
             return "";
         case "WARN":
             return "⚠️";
