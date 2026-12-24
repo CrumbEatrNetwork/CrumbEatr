@@ -266,8 +266,8 @@ const MarkdownContent = ({
     collapse?: boolean;
     preview?: boolean;
     // For texts shown to people who didn't ask for them: nothing is loaded from other servers
-    // without a click, so nobody can use them to find out IP addresses. Pictures of other servers
-    // are shown by themselves only in posts, where they are counted and paid for.
+    // without a click, so nobody can use them to find out IP addresses. Everywhere else pictures
+    // of other servers are shown by themselves, like in posts.
     linksOnly?: boolean;
     primeMode?: boolean;
     classNameArg?: string;
@@ -282,7 +282,7 @@ const MarkdownContent = ({
                     components={
                         {
                             a: linkRenderer(preview || linksOnly),
-                            img: OutsideImage,
+                            ...(linksOnly && { img: OutsideImage }),
                         } as unknown as any
                     }
                     children={value}

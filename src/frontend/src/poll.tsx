@@ -7,10 +7,13 @@ export const PollView = ({
     poll,
     post_id,
     created,
+    linksOnly,
 }: {
     poll: Poll;
     post_id?: PostId;
     created: number | BigInt;
+    // For polls shown to people who didn't ask for them, see `Content`.
+    linksOnly?: boolean;
 }) => {
     const [vote, setVote] = React.useState<number | null>(null);
     const [data, setData] = React.useState(poll);
@@ -82,6 +85,7 @@ export const PollView = ({
                         <Content
                             classNameArg="max_width_col clickable"
                             value={option}
+                            linksOnly={linksOnly}
                         />
                         {!showVoting && (
                             <div
@@ -194,6 +198,7 @@ export const PollView = ({
                 <Content
                     post={false}
                     value={`RESULT BY VP: **${data.options[winnerByVP]}**`}
+                    linksOnly={linksOnly}
                 />
             )}
         </div>

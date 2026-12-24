@@ -353,6 +353,7 @@ export const PostView = ({
                         poll={post.extension.Poll}
                         post_id={post.id}
                         created={postCreated}
+                        linksOnly={linksOnly}
                     />
                 )}
                 {showExtension && "Repost" in post.extension && (
