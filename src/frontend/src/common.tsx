@@ -456,7 +456,7 @@ export const ToggleButton = ({
     onLabel,
     testId = null,
 }: {
-    toggler: () => void;
+    toggler: () => any;
     offTitle?: string;
     onTitle?: string;
     classNameArg?: string;
@@ -465,17 +465,40 @@ export const ToggleButton = ({
     onLabel: JSX.Element | string;
     testId?: any;
 }) => {
-    // -1: not following, 0: unknown, 1: following
-    let [status, setStatus] = React.useState(0);
-    let on = status == 1 || (status == 0 && currState());
+    // The switch shows what was tapped here while that is on its way, and until the stored
+    // state says something else than at the time of the tap. After that the stored state counts
+    // again: it can also change on another page that shows the same switch.
+    const [tapped, setTapped] = React.useState<{
+        on: boolean;
+        stored: boolean;
+    } | null>(null);
+    const [, redraw] = React.useState(0);
+    const underway = React.useRef(0);
+    const stored = !!currState();
+    const waiting = underway.current > 0;
+    const on =
+        tapped && (waiting || tapped.stored == stored) ? tapped.on : stored;
+    React.useEffect(() => {
+        const listener = () => redraw((count) => count + 1);
+        window.addEventListener(USER_CHANGED, listener);
+        return () => window.removeEventListener(USER_CHANGED, listener);
+    }, []);
+    React.useEffect(() => {
+        if (tapped && !waiting && tapped.stored != stored) setTapped(null);
+    });
     return (
         <button
             title={on ? onTitle : offTitle}
             className={`${classNameArg}`}
             onClick={(e) => {
                 e.preventDefault();
-                setStatus(on ? -1 : 1);
-                toggler();
+                setTapped({ on: !on, stored });
+                const done = () => {
+                    underway.current -= 1;
+                    redraw((count) => count + 1);
+                };
+                underway.current += 1;
+                Promise.resolve(toggler()).then(done, done);
             }}
             data-testid={testId}
         >

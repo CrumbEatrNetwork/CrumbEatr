@@ -1,7 +1,7 @@
 import * as React from "react";
 import { ButtonWithLoading, userList } from "./common";
 import { Content } from "./content";
-import { Poll, PostId } from "./types";
+import { Poll, Post, PostId } from "./types";
 
 export const PollView = ({
     poll,
@@ -135,6 +135,10 @@ export const PollView = ({
                             key={label}
                             classNameArg="top_spaced bottom_spaced max_width_col"
                             onClick={async () => {
+                                const list = poll.votes[vote] || [];
+                                const entry = anonymously
+                                    ? Number.MAX_SAFE_INTEGER
+                                    : user_id;
                                 window.api
                                     .call<any>(
                                         "vote_on_poll",
@@ -142,18 +146,36 @@ export const PollView = ({
                                         vote,
                                         anonymously,
                                     )
-                                    .then((response) => {
-                                        if (response.Err) {
-                                            alert(`Error: ${response.Err}!`);
+                                    .then(async (response) => {
+                                        if (response && !("Err" in response))
                                             return;
+                                        alert(
+                                            `Error: ${response ? response.Err : "no answer"}!`,
+                                        );
+                                        // The vote was drawn ahead of the answer: back to the
+                                        // poll as it really is, or at least without that vote.
+                                        const posts = await window.api.query<
+                                            Post[]
+                                        >("posts", [post_id]);
+                                        const extension =
+                                            posts && posts[0]?.extension;
+                                        if (extension && "Poll" in extension)
+                                            Object.assign(poll, extension.Poll);
+                                        else {
+                                            const drawn =
+                                                list.lastIndexOf(entry);
+                                            if (drawn >= 0)
+                                                list.splice(drawn, 1);
+                                            const voter =
+                                                poll.voters.lastIndexOf(
+                                                    user_id,
+                                                );
+                                            if (voter >= 0)
+                                                poll.voters.splice(voter, 1);
                                         }
+                                        setData({ ...poll });
                                     });
-                                const list = poll.votes[vote] || [];
-                                list.push(
-                                    anonymously
-                                        ? Number.MAX_SAFE_INTEGER
-                                        : user_id,
-                                );
+                                list.push(entry);
                                 poll.votes[vote] = list;
                                 poll.voters.push(user_id);
                                 setRevoteMode(false);

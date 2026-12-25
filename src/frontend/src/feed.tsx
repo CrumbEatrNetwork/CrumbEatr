@@ -101,7 +101,7 @@ const FeedExtender = ({
                                         alert(result.Err);
                                         return;
                                     }
-                                    window.reloadUser();
+                                    return window.reloadUser();
                                 })
                         }
                     />

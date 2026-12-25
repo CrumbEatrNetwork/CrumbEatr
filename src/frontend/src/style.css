@@ -436,6 +436,35 @@ ul {
     color: $text;
     height: 23px;
     position: relative;
+    min-width: 0;
+}
+
+/* The top bar is never wider than the screen. Where room is short, its icon buttons move closer
+   together first, and then the logo gets smaller. */
+#logo > svg:first-child {
+    flex: 0 1 auto;
+    min-width: 0;
+    height: auto;
+}
+
+.top_bar_buttons > .reaction_button {
+    flex: 1 1 0;
+    justify-content: center;
+    padding-left: 0;
+    padding-right: 0;
+    min-width: calc(20px + 0.9em);
+    max-width: calc(20px + 1.5em);
+}
+
+.top_bar_buttons > .reaction_button.with_count,
+.top_bar_buttons > button:not(.reaction_button) {
+    flex: none;
+}
+
+.top_bar_buttons > .reaction_button.with_count {
+    padding-left: 0.75em;
+    padding-right: 0.75em;
+    max-width: none;
 }
 
 path {
@@ -450,9 +479,11 @@ path {
 .holiday_lights {
     position: absolute;
     left: 0;
-    top: 18px;
-    width: 134px;
-    height: 11px;
+    /* 18px under the top of a logo of full size, and in step with a smaller one. */
+    top: 50%;
+    margin-top: 4.85%;
+    width: 100%;
+    height: auto;
     overflow: visible;
     pointer-events: none;
 }
@@ -820,6 +851,11 @@ p > img {
 
 .prime img {
     border-radius: 10px;
+}
+
+/* A picture in a text is never wider than the text, on any page. */
+.selectable img {
+    max-width: 100%;
 }
 
 .comment img {

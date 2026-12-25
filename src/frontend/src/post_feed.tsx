@@ -15,6 +15,7 @@ export const PostFeed = ({
     useList,
     journal,
     refreshRateSecs = 0,
+    hasMore,
 }: {
     classNameArg?: string;
     focusedPost?: PostId;
@@ -31,6 +32,9 @@ export const PostFeed = ({
     useList?: boolean;
     journal?: boolean;
     refreshRateSecs?: number;
+    // Whether more can follow a page with that many posts. Without it, a full page of the usual
+    // size means that there can be more.
+    hasMore?: (page: number, loaded: number) => boolean;
 }) => {
     const [page, setPage] = React.useState(0);
     const [offset, setOffset] = React.useState(0);
@@ -41,19 +45,21 @@ export const PostFeed = ({
         React.useState(!thread);
     const [refreshBeat, setRefreshBeat] = React.useState(0);
     const lastRefresh = React.useRef(0);
+    const root = React.useRef<HTMLDivElement>(null);
 
     React.useEffect(() => {
         if (!refreshRateSecs) return;
-        let t = setTimeout(async () => {
-            if (
+        // Looked at once per period: the feed is read again if nobody used the app for that
+        // long. A feed that was left for another page stays as it was, for the way back.
+        const timer = setInterval(() => {
+            const idle =
                 Number(new Date()) - Number(window.lastActivity) >=
-                refreshRateSecs * 1000
-            ) {
-                setRefreshBeat(refreshBeat + 1);
-            }
-            return () => clearTimeout(t);
+                refreshRateSecs * 1000;
+            const onScreen = root.current?.offsetParent != null;
+            if (idle && onScreen) setRefreshBeat((beat) => beat + 1);
         }, refreshRateSecs * 1000);
-    }, [refreshBeat, refreshRateSecs]);
+        return () => clearInterval(timer);
+    }, [refreshRateSecs]);
 
     const loadPage = async (page: number, background?: boolean) => {
         // A refresh in the background shows no loading indicator.
@@ -79,7 +85,10 @@ export const PostFeed = ({
         // A full page means there can be more.
         setPageVlipperVisibility(
             !thread &&
-                nextPosts.length >= window.backendCache.config.feed_page_size,
+                (hasMore
+                    ? hasMore(page, nextPosts.length)
+                    : nextPosts.length >=
+                      window.backendCache.config.feed_page_size),
         );
         setLoading(false);
     };
@@ -127,7 +136,7 @@ export const PostFeed = ({
     );
 
     return (
-        <div className={classNameArg}>
+        <div className={classNameArg} ref={root}>
             {title && title}
             {(!loading || page > 0) &&
                 (useGrid ? renderGrid() : renderColumns())}

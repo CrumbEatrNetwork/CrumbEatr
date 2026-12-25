@@ -201,14 +201,22 @@ const App = () => {
     } else if (handler == "distribution") {
         content = <Distribution />;
     } else if (handler == "bookmarks") {
+        // The list as it is when the page opens, shown page by page.
+        let bookmarks: PostId[] = [];
+        const size = window.backendCache.config.feed_page_size;
         content = auth(
             <PostFeed
                 useList={true}
                 title={<HeadBar title="BOOKMARKS" shareLink="bookmarks" />}
                 includeComments={true}
-                feedLoader={async () =>
-                    await api.query("posts", window.user.bookmarks)
-                }
+                feedLoader={async (page: number) => {
+                    if (page == 0) bookmarks = window.user.bookmarks;
+                    return await api.query(
+                        "posts",
+                        bookmarks.slice(page * size, (page + 1) * size),
+                    );
+                }}
+                hasMore={(page) => (page + 1) * size < bookmarks.length}
             />,
         );
     } else if (handler == "invites") {

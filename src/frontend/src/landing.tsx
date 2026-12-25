@@ -56,6 +56,9 @@ export const Landing = () => {
                     key={id}
                     data-testid={`tab-${id}`}
                     onClick={() => {
+                        // The settings as they are now: this page can be older than their
+                        // last change, and all of them are sent.
+                        const user = window.user;
                         if (user && !currentRealm()) {
                             user.settings.tab = id;
                             window.api.call<any>(

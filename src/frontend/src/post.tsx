@@ -71,6 +71,8 @@ type PostChange = {
     above: PostId[];
     reaction?: number;
     comment?: PostId;
+    // All reactions of the post as they really are, after one that didn't go through.
+    reactions?: { [id: number]: UserId[] };
 };
 
 const POST_CHANGED = "post_changed";
@@ -80,7 +82,11 @@ const parents = new Map<PostId, PostId | undefined>();
 
 const announce = (
     post: Post,
-    change: { reaction?: number; comment?: PostId },
+    change: {
+        reaction?: number;
+        comment?: PostId;
+        reactions?: { [id: number]: UserId[] };
+    },
 ) => {
     const above: PostId[] = [];
     let id = post.parent;
@@ -98,13 +104,14 @@ const announce = (
 // Returns the post as it is if it already knows about the change.
 const withChange = (
     post: Post,
-    { id, above, reaction, comment }: PostChange,
+    { id, above, reaction, comment, reactions }: PostChange,
 ): Post => {
     const userId = window.user?.id;
     if (post.id != id)
         return comment != undefined && above.includes(post.id)
             ? { ...post, tree_size: post.tree_size + 1 }
             : post;
+    if (reactions != undefined) return { ...post, reactions };
     if (
         reaction != undefined &&
         !Object.values(post.reactions).some((users) => users.includes(userId))
@@ -127,6 +134,11 @@ const withChange = (
         };
     return post;
 };
+
+// The posts made on this page a moment ago. A read can be a moment behind the write.
+const justMade = new Map<PostId, number>();
+
+export const postMade = (id: PostId) => justMade.set(id, Date.now());
 
 export const PostView = ({
     id,
@@ -175,7 +187,17 @@ export const PostView = ({
     const refArticle = React.useRef();
 
     const loadData = async (preloadedData?: Post) => {
-        const data = preloadedData || (await loadPosts([id])).pop();
+        let data = preloadedData || (await loadPosts([id])).pop();
+        for (
+            let attempt = 0;
+            !data &&
+            attempt < 3 &&
+            Date.now() - (justMade.get(id) || 0) < 30000;
+            attempt++
+        ) {
+            await new Promise((resolve) => setTimeout(resolve, 1000));
+            data = (await loadPosts([id])).pop();
+        }
         if (!data) {
             setNotFound(true);
             return;
@@ -282,8 +304,21 @@ export const PostView = ({
         ) {
             return;
         }
-        window.api.call<any>("react", post.id, id).then((response) => {
-            if ("Err" in response) alert(`Error: ${response.Err}`);
+        window.api.call<any>("react", post.id, id).then(async (response) => {
+            if (!response || "Err" in response) {
+                alert(`Error: ${response ? response.Err : "no answer"}`);
+                // The reaction was drawn ahead of the answer. All views of the post go back
+                // to what is really there, or at least to how it was before.
+                let reactions = (await loadPosts([post.id])).pop()?.reactions;
+                if (!reactions) {
+                    reactions = {};
+                    for (const id in post.reactions)
+                        reactions[Number(id)] = post.reactions[id].filter(
+                            (user) => user != userId,
+                        );
+                }
+                announce(post, { reactions });
+            }
             window.reloadUser();
         });
         users.push(userId);
@@ -326,9 +361,11 @@ export const PostView = ({
     const time = timeAgo(postCreated, false, isJournalView ? "long" : "short");
     const createdRecently =
         Number(new Date()) - Number(postCreated) / 1000000 < 30 * 60 * 1000;
+    // New since the last visit, which only a signed-in person has, or made a moment ago.
     const newPost =
-        (window.user && highlighted.includes(post.id)) ||
-        postCreated > window.lastVisit ||
+        (window.user &&
+            (highlighted.includes(post.id) ||
+                postCreated > window.lastVisit)) ||
         createdRecently;
     const blogTitle =
         prime && body.length > 750 && body.startsWith("# ")
@@ -464,6 +501,12 @@ export const PostView = ({
                     <ProposalView
                         postId={post.id}
                         id={post.extension.Proposal}
+                        // Whoever votes starts watching; the call is a switch.
+                        startWatching={() => {
+                            if (post.watchers.includes(window.user.id)) return;
+                            post.watchers.push(window.user.id);
+                            window.api.call("toggle_following_post", post.id);
+                        }}
                     />
                 )}
                 {!repost && (

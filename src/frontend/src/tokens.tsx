@@ -301,7 +301,11 @@ export const Tokens = () => {
                     }}
                 />
             </div>
-            <TransactionsView icrcAccount={searchedPrincipal} />
+            {/* Each account gets a list of its own, started from the first page. */}
+            <TransactionsView
+                key={searchedPrincipal || "all"}
+                icrcAccount={searchedPrincipal}
+            />
         </>
     );
 };
@@ -351,9 +355,7 @@ export const TransactionsView = ({
         if (txs?.length == 0) {
             setNoMoreData(true);
         }
-        setTransactions(
-            icrcAccount && txPage == 0 ? txs : transactions.concat(txs),
-        );
+        setTransactions(txPage == 0 ? txs : transactions.concat(txs));
         setLoading(false);
     };
 
@@ -362,7 +364,8 @@ export const TransactionsView = ({
         loadUser();
     }, [txPage, icrcAccount, heartbeat]);
 
-    if (loading) return <Loading />;
+    // Further pages are added below the ones that are already there.
+    if (loading && transactions.length == 0) return <Loading />;
     const { token_symbol, token_decimals } = window.backendCache.config;
 
     return (
@@ -420,7 +423,8 @@ export const TransactionsView = ({
             <div className="spaced">
                 <Transactions transactions={transactions} />
             </div>
-            {!noMoreData && (
+            {loading && <Loading />}
+            {!loading && !noMoreData && (
                 <MoreButton callback={async () => setTxPage(txPage + 1)} />
             )}
         </>

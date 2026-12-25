@@ -155,7 +155,17 @@ export const Form = ({
     const dropHandler = async (ev: any) => {
         ev.preventDefault();
         setBusy(true);
-        const files = (ev.dataTransfer || ev.target).files;
+        try {
+            await addPictures((ev.dataTransfer || ev.target).files);
+        } catch (error) {
+            // A file that can't be read at all has its own message already.
+            if (error) alert("Error: this file can't be read as a picture.");
+        }
+        setDragAndDropping(false);
+        setBusy(false);
+    };
+
+    const addPictures = async (files: FileList) => {
         const fileLinks = [];
         for (let i = 0; i < files.length; i++) {
             let file = files[i];
@@ -163,7 +173,6 @@ export const Form = ({
             let image = await loadImage(content);
             if (iOS() && image.height * image.width > MAX_IMG_SIZE) {
                 alert("Image resolution should be under 16 megapixels.");
-                setBusy(false);
                 return;
             }
             let resized_content = content,
@@ -202,7 +211,6 @@ export const Form = ({
         localStorage.setItem(draftKey, result.newValue);
         setFocus();
         setCursor(result.newCursor);
-        setBusy(false);
     };
 
     const onValueChange = (value: string) => {
@@ -241,14 +249,28 @@ export const Form = ({
 
     const insertSuggestion = (event: any, trigger: string, token: string) => {
         event.preventDefault();
-        const cursor = textarea.current?.selectionStart || 0;
-        let i;
-        for (i = cursor; value[i] != trigger; i--) {}
-        setValue(value.slice(0, i + 1) + token + value.slice(cursor) + " ");
         setSuggestedTags([]);
         setSuggestedUsers([]);
         setSuggestedRealms([]);
+        const cursor = textarea.current?.selectionStart || 0;
+        // The start of the word the caret is in, found the way the suggestions are. They were
+        // made for the place the caret had then, and don't fit another one.
+        let i = cursor - 1;
+        while (i >= 0 && value[i].match(/(\p{L}|-|\d)/gu)) i--;
+        const typed = value.slice(i + 1, cursor).toLowerCase();
+        if (value[i] != trigger || !token.toLowerCase().startsWith(typed))
+            return;
+        // The word is completed where it stands, and writing goes on behind it.
+        const rest = value.slice(cursor);
+        const gap = rest.match(/^\s/) ? "" : " ";
+        setValue(value.slice(0, i + 1) + token + gap + rest);
         setFocus();
+        const position = i + 1 + token.length + 1;
+        setCursor(position);
+        setTimeout(
+            () => textarea.current?.setSelectionRange(position, position),
+            0,
+        );
     };
 
     const setFocus = () => {
@@ -669,8 +691,9 @@ export const loadFile = (file: any): Promise<ArrayBuffer> => {
 
 const loadImage = (blob: ArrayBuffer): Promise<HTMLImageElement> => {
     const image = new Image();
-    return new Promise((resolve) => {
+    return new Promise((resolve, reject) => {
         image.onload = () => resolve(image);
+        image.onerror = () => reject(new Error("not a picture"));
         image.src = blobToUrl(blob);
     });
 };

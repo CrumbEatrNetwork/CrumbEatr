@@ -38,14 +38,26 @@ export const Proposals = () => {
         null,
     );
     const [receiver, setReceiver] = React.useState("");
-    const [fundingAmount, setFundingAmount] = React.useState(0);
-    const [icpAmount, setICPAmount] = React.useState(0);
+    const [fundingAmount, setFundingAmount] = React.useState("");
+    const [icpAmount, setICPAmount] = React.useState("");
     const [userName, setUserName] = React.useState("");
     const [realmId, setRealmId] = React.useState("");
     const [binary, setBinary] = React.useState(null);
     const [commit, setCommit] = React.useState("");
     const [proposal, setProposal] = React.useState(null);
     const [description, setDescription] = React.useState("");
+
+    // The fields below the description start empty in every form, and they show what is stored:
+    // a form sends what it shows.
+    const openForm = (type: ProposalType | null) => {
+        if (type == proposalType) return;
+        setReceiver("");
+        setFundingAmount("");
+        setICPAmount("");
+        setCommit("");
+        setBinary(null);
+        setProposalType(type);
+    };
 
     return (
         <>
@@ -66,7 +78,7 @@ export const Proposals = () => {
                                 <button
                                     key={id}
                                     className="max_width_col"
-                                    onClick={() => setProposalType(id)}
+                                    onClick={() => openForm(id)}
                                 >
                                     {id}
                                 </button>
@@ -148,7 +160,7 @@ export const Proposals = () => {
                                     alert(`Error: ${response.Err}`);
                                     return;
                                 }
-                                setProposalType(null);
+                                openForm(null);
                                 setProposal(response.Ok);
                             }}
                             label="SUBMIT"
@@ -162,6 +174,7 @@ export const Proposals = () => {
                             <input
                                 type="text"
                                 className="left_spaced max_width_col"
+                                value={receiver}
                                 onChange={async (ev) => {
                                     setReceiver(ev.target.value.toString());
                                 }}
@@ -173,15 +186,17 @@ export const Proposals = () => {
                             <input
                                 type="text"
                                 className="left_spaced max_width_col"
+                                value={icpAmount}
                                 onChange={async (ev) => {
-                                    setICPAmount(Number(ev.target.value));
+                                    setICPAmount(ev.target.value);
                                 }}
                             />
                         </div>
                         <ButtonWithLoading
                             classNameArg="top_spaced active"
                             onClick={async () => {
-                                if (!description || !receiver || !icpAmount) {
+                                const amount = Number(icpAmount);
+                                if (!description || !receiver || !amount) {
                                     alert("Error: incomplete data.");
                                     return;
                                 }
@@ -189,13 +204,13 @@ export const Proposals = () => {
                                     "propose_icp_transfer",
                                     description,
                                     receiver,
-                                    icpAmount.toString(),
+                                    amount.toString(),
                                 );
                                 if ("Err" in response) {
                                     alert(`Error: ${response.Err}`);
                                     return;
                                 }
-                                setProposalType(null);
+                                openForm(null);
                                 setProposal(response.Ok);
                             }}
                             label="SUBMIT"
@@ -209,6 +224,7 @@ export const Proposals = () => {
                             <input
                                 type="text"
                                 className="left_spaced max_width_col"
+                                value={receiver}
                                 onChange={async (ev) => {
                                     setReceiver(ev.target.value.toString());
                                 }}
@@ -230,7 +246,7 @@ export const Proposals = () => {
                                     alert(`Error: ${response.Err}`);
                                     return;
                                 }
-                                setProposalType(null);
+                                openForm(null);
                                 setProposal(response.Ok);
                             }}
                             label="SUBMIT"
@@ -244,6 +260,7 @@ export const Proposals = () => {
                             <input
                                 type="text"
                                 className="left_spaced max_width_col"
+                                value={receiver}
                                 onChange={async (ev) => {
                                     setReceiver(ev.target.value);
                                 }}
@@ -254,19 +271,17 @@ export const Proposals = () => {
                             <input
                                 type="text"
                                 className="left_spaced max_width_col"
+                                value={fundingAmount}
                                 onChange={async (ev) => {
-                                    setFundingAmount(Number(ev.target.value));
+                                    setFundingAmount(ev.target.value);
                                 }}
                             />
                         </div>
                         <ButtonWithLoading
                             classNameArg="top_spaced active"
                             onClick={async () => {
-                                if (
-                                    !description ||
-                                    !receiver ||
-                                    !fundingAmount
-                                ) {
+                                const amount = Number(fundingAmount);
+                                if (!description || !receiver || !amount) {
                                     alert("Error: incomplete data.");
                                     return;
                                 }
@@ -274,13 +289,13 @@ export const Proposals = () => {
                                     "propose_funding",
                                     description,
                                     receiver,
-                                    fundingAmount,
+                                    amount,
                                 );
                                 if ("Err" in response) {
                                     alert(`Error: ${response.Err}`);
                                     return;
                                 }
-                                setProposalType(null);
+                                openForm(null);
                                 setProposal(response.Ok);
                             }}
                             label="SUBMIT"
@@ -294,6 +309,7 @@ export const Proposals = () => {
                             <input
                                 type="text"
                                 className="left_spaced max_width_col"
+                                value={commit}
                                 onChange={async (ev) => {
                                     setCommit(ev.target.value);
                                 }}
@@ -323,7 +339,7 @@ export const Proposals = () => {
                                     alert(`Error: ${response.Err}`);
                                     return;
                                 }
-                                setProposalType(null);
+                                openForm(null);
                                 setProposal(response.Ok);
                             }}
                             label="SUBMIT"
@@ -337,6 +353,8 @@ export const Proposals = () => {
                 feedLoader={async (page) =>
                     await window.api.query("proposals", page)
                 }
+                // Proposals come in pages of ten.
+                hasMore={(_, loaded) => loaded >= 10}
             />
         </>
     );
@@ -374,9 +392,11 @@ const VotingRules = () => {
 export const ProposalView = ({
     id,
     postId,
+    startWatching,
 }: {
     id: number;
     postId: PostId;
+    startWatching: () => void;
 }) => {
     const users = window.backendCache.users;
     const [status, setStatus] = React.useState(0);
@@ -452,7 +472,7 @@ export const ProposalView = ({
             alert(`Error: ${result.Err}`);
             return;
         }
-        window.api.call("toggle_following_post", postId);
+        startWatching();
         await loadState();
     };
 

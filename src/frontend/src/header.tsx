@@ -124,12 +124,15 @@ export const Header = ({
                     // This has to be a part of the app: raw HTML from a server could contain scripts.
                     dangerouslySetInnerHTML={{ __html: logo + holidayLights }}
                 ></a>
-                <div className="vcentered max_width_col flex_ended">
+                <div className="vcentered max_width_col flex_ended top_bar_buttons">
                     {!subtle && (
                         <>
                             {user && (
                                 <IconToggleButton
                                     title="Inbox"
+                                    classNameArg={
+                                        messages > 0 ? "with_count" : undefined
+                                    }
                                     pressed={location.href.includes("inbox")}
                                     onClick={() => (location.href = "#/inbox")}
                                     icon={

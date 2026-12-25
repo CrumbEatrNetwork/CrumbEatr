@@ -8,7 +8,7 @@ import {
     MAX_POST_SIZE_BYTES,
 } from "./common";
 import { Extension, Post, PostId } from "./types";
-import { filesToUrls } from "./post";
+import { filesToUrls, postMade } from "./post";
 
 export const PostSubmissionForm = ({
     id,
@@ -91,6 +91,7 @@ export const PostSubmissionForm = ({
                 await window.reloadCache();
             }
             postId = result.Ok;
+            postMade(Number(postId));
         }
         window.resetUI();
         location.href = `#/post/${postId}`;

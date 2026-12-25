@@ -115,7 +115,9 @@ export const Profile = ({ handle }: { handle: string }) => {
                                         onLabel="UNBLOCK"
                                         classNameArg="max_width_col"
                                         currState={() =>
-                                            user.blacklist.includes(profile.id)
+                                            window.user.blacklist.includes(
+                                                profile.id,
+                                            )
                                         }
                                         toggler={() =>
                                             window.api
@@ -131,7 +133,7 @@ export const Profile = ({ handle }: { handle: string }) => {
                                         onLabel="UNMUTE"
                                         classNameArg="max_width_col"
                                         currState={() =>
-                                            user.filters.users.includes(
+                                            window.user.filters.users.includes(
                                                 profile.id,
                                             )
                                         }
@@ -703,7 +705,7 @@ export const FollowButton = ({ id }: { id: UserId }) => {
             offLabel="FOLLOW"
             onLabel="UNFOLLOW"
             classNameArg="left_half_spaced right_half_spaced"
-            currState={() => user.followees.includes(id)}
+            currState={() => window.user.followees.includes(id)}
             toggler={() =>
                 window.api
                     .call("toggle_following_user", id)
