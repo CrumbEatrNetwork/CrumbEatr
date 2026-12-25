@@ -2,6 +2,7 @@ import * as React from "react";
 import { ButtonWithLoading, userList } from "./common";
 import { Content } from "./content";
 import { Poll, Post, PostId } from "./types";
+import { showError } from "./notice";
 
 export const PollView = ({
     poll,
@@ -149,8 +150,8 @@ export const PollView = ({
                                     .then(async (response) => {
                                         if (response && !("Err" in response))
                                             return;
-                                        alert(
-                                            `Error: ${response ? response.Err : "no answer"}!`,
+                                        showError(
+                                            `${response ? response.Err : "No answer"}!`,
                                         );
                                         // The vote was drawn ahead of the answer: back to the
                                         // poll as it really is, or at least without that vote.

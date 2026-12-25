@@ -1407,3 +1407,191 @@ label svg {
 .bottom_spaced {
     margin-bottom: 1em;
 }
+
+/* The app's own messages (notice.tsx): small ones at the bottom of the screen, important ones in
+   the middle. The colors of the labels are the same in every theme. */
+.notice_stack {
+    position: fixed;
+    z-index: 100;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    box-sizing: border-box;
+    padding: 0 0.75em calc(0.9em + env(safe-area-inset-bottom, 0px));
+    pointer-events: none;
+}
+
+.notice {
+    box-sizing: border-box;
+    background: $light_background;
+    color: $text;
+    border: 1px solid $frame;
+    border-radius: 10px;
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.6);
+}
+
+.notice_small {
+    pointer-events: auto;
+    display: flex;
+    align-items: flex-start;
+    width: 100%;
+    max-width: 30em;
+    margin-top: 0.5em;
+    padding: 0.8em 0.6em 0.8em 0.9em;
+    border-left-width: 6px;
+    animation: notice_up 0.22s ease-out;
+}
+
+.notice_edge_error {
+    border-left-color: #ff6b47;
+}
+
+.notice_edge_note {
+    border-left-color: #ffcf3f;
+}
+
+.notice_edge_done {
+    border-left-color: #75fba5;
+}
+
+.notice_body {
+    flex: 1;
+    min-width: 0;
+}
+
+.notice_label {
+    display: inline-block;
+    transform: skew(-10deg);
+    font-weight: bold;
+    font-size: 0.75em;
+    letter-spacing: 0.08em;
+    padding: 0.2em 0.7em;
+    margin-bottom: 0.5em;
+    border: 2px solid #000000;
+    border-radius: 5px;
+    color: #111111;
+}
+
+.notice_error {
+    background: #ff6b47;
+}
+
+.notice_note {
+    background: #ffcf3f;
+}
+
+.notice_done {
+    background: #75fba5;
+}
+
+.notice_text {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    max-height: 40vh;
+    overflow-y: auto;
+    user-select: text;
+    -webkit-user-select: text;
+}
+
+button.notice_close {
+    flex: none;
+    background: none;
+    border: none;
+    padding: 0.4em;
+    margin: -0.2em 0 0 0.4em;
+    opacity: 0.7;
+}
+
+.notice_x path {
+    fill: $text;
+}
+
+.notice_more {
+    margin-top: 0.4em;
+    padding: 0.1em 0.8em;
+    border-radius: 10px;
+    background: $light_background;
+    color: $text;
+    font-size: small;
+}
+
+.notice_backdrop {
+    position: fixed;
+    z-index: 101;
+    left: 0;
+    top: 0;
+    width: 100%;
+    height: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    box-sizing: border-box;
+    padding: 1.5em;
+    background: rgba(0, 0, 0, 0.62);
+    overscroll-behavior: contain;
+    animation: notice_fade 0.15s ease-out;
+}
+
+.notice_important {
+    width: 100%;
+    max-width: 26em;
+    padding: 1.3em 1.1em 1.1em;
+    text-align: center;
+}
+
+.notice_important .notice_text {
+    margin: 0.4em 0 1.2em;
+}
+
+button.notice_ok {
+    min-width: 6em;
+}
+
+/* Shows how long a message that closes by itself stays. */
+.notice_gauge {
+    height: 3px;
+    margin-top: 0.6em;
+    border-radius: 2px;
+    background: #75fba5;
+    transform-origin: left center;
+    animation: notice_gauge 4500ms linear forwards;
+}
+
+@keyframes notice_gauge {
+    from {
+        transform: scaleX(1);
+    }
+    to {
+        transform: scaleX(0);
+    }
+}
+
+@keyframes notice_up {
+    from {
+        transform: translateY(1.5em);
+        opacity: 0;
+    }
+    to {
+        transform: none;
+        opacity: 1;
+    }
+}
+
+@keyframes notice_fade {
+    from {
+        opacity: 0;
+    }
+    to {
+        opacity: 1;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .notice_small,
+    .notice_backdrop {
+        animation: none;
+    }
+}

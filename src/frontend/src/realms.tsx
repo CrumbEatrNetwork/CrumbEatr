@@ -18,6 +18,7 @@ import { Content } from "./content";
 import { Close } from "./icons";
 import { getTheme, parseTheme, setRealmUI } from "./theme";
 import { Realm, Theme, UserFilter, UserId } from "./types";
+import { showError, showNote } from "./notice";
 
 export const RealmForm = ({ existingName }: { existingName?: string }) => {
     const editing = !!existingName;
@@ -134,7 +135,7 @@ export const RealmForm = ({ existingName }: { existingName?: string }) => {
                                     window.backendCache.config
                                         .max_realm_logo_len
                                 ) {
-                                    alert(
+                                    showNote(
                                         `Logo size must be below ${Math.ceil(
                                             expectedSize / 1024,
                                         )}KB, while yours has ${Math.ceil(
@@ -519,7 +520,7 @@ export const RealmForm = ({ existingName }: { existingName?: string }) => {
                             realm,
                         );
                         if ("Err" in response) {
-                            alert(`Error: ${response.Err}`);
+                            showError(response.Err);
                             return;
                         }
                         if (!editing) {

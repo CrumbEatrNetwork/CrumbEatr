@@ -19,6 +19,7 @@ import { Content } from "./content";
 import { HourGlass } from "./icons";
 import { PostFeed } from "./post_feed";
 import { PostId, Proposal } from "./types";
+import { showError } from "./notice";
 
 const REPO_RELEASE =
     "https://github.com/CrumbEatrNetwork/CrumbEatr/releases/latest";
@@ -136,7 +137,7 @@ export const Proposals = () => {
                             classNameArg="top_spaced active"
                             onClick={async () => {
                                 if (!description || !userName || !realmId) {
-                                    alert("Error: incomplete data.");
+                                    showError("Incomplete data.");
                                     return;
                                 }
                                 const userEntry = Object.entries(
@@ -147,7 +148,7 @@ export const Proposals = () => {
                                         userName.toLowerCase(),
                                 );
                                 if (!userEntry) {
-                                    alert(`No user ${userName} found!`);
+                                    showError(`No user ${userName} found!`);
                                     return;
                                 }
                                 let response = await window.api.call<any>(
@@ -157,7 +158,7 @@ export const Proposals = () => {
                                     realmId.toUpperCase(),
                                 );
                                 if ("Err" in response) {
-                                    alert(`Error: ${response.Err}`);
+                                    showError(response.Err);
                                     return;
                                 }
                                 openForm(null);
@@ -197,7 +198,7 @@ export const Proposals = () => {
                             onClick={async () => {
                                 const amount = Number(icpAmount);
                                 if (!description || !receiver || !amount) {
-                                    alert("Error: incomplete data.");
+                                    showError("Incomplete data.");
                                     return;
                                 }
                                 let response = await window.api.call<any>(
@@ -207,7 +208,7 @@ export const Proposals = () => {
                                     amount.toString(),
                                 );
                                 if ("Err" in response) {
-                                    alert(`Error: ${response.Err}`);
+                                    showError(response.Err);
                                     return;
                                 }
                                 openForm(null);
@@ -234,7 +235,7 @@ export const Proposals = () => {
                             classNameArg="top_spaced active"
                             onClick={async () => {
                                 if (!description || !receiver) {
-                                    alert("Error: incomplete data.");
+                                    showError("Incomplete data.");
                                     return;
                                 }
                                 let response = await window.api.call<any>(
@@ -243,7 +244,7 @@ export const Proposals = () => {
                                     receiver,
                                 );
                                 if ("Err" in response) {
-                                    alert(`Error: ${response.Err}`);
+                                    showError(response.Err);
                                     return;
                                 }
                                 openForm(null);
@@ -282,7 +283,7 @@ export const Proposals = () => {
                             onClick={async () => {
                                 const amount = Number(fundingAmount);
                                 if (!description || !receiver || !amount) {
-                                    alert("Error: incomplete data.");
+                                    showError("Incomplete data.");
                                     return;
                                 }
                                 let response = await window.api.call<any>(
@@ -292,7 +293,7 @@ export const Proposals = () => {
                                     amount,
                                 );
                                 if ("Err" in response) {
-                                    alert(`Error: ${response.Err}`);
+                                    showError(response.Err);
                                     return;
                                 }
                                 openForm(null);
@@ -326,7 +327,7 @@ export const Proposals = () => {
                             classNameArg="top_spaced active"
                             onClick={async () => {
                                 if (!description || !binary) {
-                                    alert("Error: incomplete data.");
+                                    showError("Incomplete data.");
                                     return;
                                 }
                                 const response: any =
@@ -336,7 +337,7 @@ export const Proposals = () => {
                                         binary,
                                     );
                                 if ("Err" in response) {
-                                    alert(`Error: ${response.Err}`);
+                                    showError(response.Err);
                                     return;
                                 }
                                 openForm(null);
@@ -469,7 +470,7 @@ export const ProposalView = ({
             data || "",
         );
         if ("Err" in result) {
-            alert(`Error: ${result.Err}`);
+            showError(result.Err);
             return;
         }
         startWatching();

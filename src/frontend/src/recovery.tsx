@@ -2,6 +2,7 @@ import * as React from "react";
 import { ButtonWithLoading, FileUploadInput, HeadBar } from "./common";
 import { LoginMasks } from "./logins";
 import { User } from "./types";
+import { showImportant } from "./notice";
 
 export const Recovery = () => {
     const [hash, setHash] = React.useState("");
@@ -51,7 +52,8 @@ export const Recovery = () => {
                             return;
                         const result: any =
                             await window.api.set_emergency_release(binary);
-                        alert(result?.Err ? `Error: ${result.Err}` : "Done!");
+                        if (result?.Err) await showImportant(result.Err);
+                        else await showImportant("Done!", "done");
                     }}
                 />
                 {votes.length > 0 && (
@@ -80,11 +82,12 @@ export const Recovery = () => {
                                     hash,
                                 );
                                 if (result?.Err) {
-                                    alert(`Error: ${result.Err}`);
+                                    await showImportant(result.Err);
                                     return;
                                 }
-                                alert(
+                                await showImportant(
                                     "Your vote was submitted. If the hash was correct, your principal will appear in the list of supporters.",
+                                    "done",
                                 );
                                 location.reload();
                             }}

@@ -142,8 +142,9 @@ test.describe("Regular users flow", () => {
         // Test the wallet functionality
         await page.getByTestId("toggle-user-section").click();
 
-        // A message the test doesn't answer (a failed transfer, for example) blocks the page
-        // until the test times out. Close it and keep its text, so the test can show it.
+        // A box the test doesn't answer blocks the page until the test times out. Close it and
+        // keep its text, so the test can show it. A failed transfer is reported in a message of
+        // the app, which is read further down.
         const unexpectedDialogs: string[] = [];
         const closeUnexpectedDialog = async (dialog: Dialog) => {
             const expected = [
@@ -209,7 +210,10 @@ test.describe("Regular users flow", () => {
 
         // The wallet loads the balance again after the transfer, so keep looking for a moment.
         await expect(async () => {
-            expect(unexpectedDialogs).toEqual([]);
+            const messages = await page
+                .getByTestId("notice-text")
+                .allTextContents();
+            expect(unexpectedDialogs.concat(messages)).toEqual([]);
             const newBalance = parseFloat(
                 await page
                     .getByTestId("icp-balance")

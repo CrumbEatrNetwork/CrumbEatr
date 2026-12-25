@@ -7,6 +7,7 @@ import {
     timeAgo,
 } from "./common";
 import { Credits } from "./icons";
+import { showError } from "./notice";
 
 export const Invites = () => {
     const {
@@ -82,7 +83,7 @@ export const Invites = () => {
                                     credits,
                                 );
                                 if (!result || "Err" in result)
-                                    alert(
+                                    showError(
                                         `Failed: ${result?.Err || "please try again"}`,
                                     );
                                 else {

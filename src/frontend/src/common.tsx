@@ -19,6 +19,7 @@ import { getCrc32 } from "@dfinity/principal/lib/esm/utils/getCrc";
 import { sha224 } from "@dfinity/principal/lib/esm/utils/sha224";
 import { IcrcAccount } from "@dfinity/ledger-icrc";
 import { Content } from "./content";
+import { showDone, showError, showImportant } from "./notice";
 
 export const USD_PER_XDR = 1.36;
 
@@ -58,7 +59,7 @@ export const hex = (arr: ArrayLike<number>) =>
 // Shows an error message if a call failed.
 export const failed = (result: any): boolean => {
     if (result && !("Err" in result)) return false;
-    alert(`Error: ${result?.Err || "the result is missing"}`);
+    showError(result?.Err || "The result is missing");
     return true;
 };
 
@@ -147,8 +148,8 @@ export const FileUploadInput = ({
             const file = files[0];
             const content = new Uint8Array(await loadFile(file));
             if (content.byteLength > MAX_POST_SIZE_BYTES) {
-                alert(
-                    `Error: the binary cannot be larger than ${MAX_POST_SIZE_BYTES} bytes.`,
+                showError(
+                    `The binary cannot be larger than ${MAX_POST_SIZE_BYTES} bytes.`,
                 );
                 return;
             }
@@ -366,11 +367,23 @@ export const ShareButton = ({
             className={classNameArg}
             style={styleArg}
             onClick={async (_) => {
-                if (navigator.share) navigator.share({ title, url: fullUlr });
-                else {
-                    await navigator.clipboard.writeText(fullUlr);
-                    alert(`Copied to clipboard: ${fullUlr}`);
+                if (navigator.share) {
+                    try {
+                        await navigator.share({ title, url: fullUlr });
+                    } catch (_) {
+                        // The share menu was closed without a choice.
+                        return;
+                    }
+                    showDone("Link shared or copied.");
+                    return;
                 }
+                try {
+                    await navigator.clipboard.writeText(fullUlr);
+                } catch (_) {
+                    showError("Couldn't copy to the clipboard.");
+                    return;
+                }
+                showDone(`Copied to clipboard: ${fullUlr}`);
             }}
         >
             {text ? "SHARE" : <Share styleArg={styleArg} />}
@@ -868,13 +881,17 @@ export function CopyToClipboard({
             title="Copy to clipboard"
             className={`clickable ${classNameArg}`}
             onClick={async () => {
+                const text = map(value);
                 try {
                     const cb = navigator.clipboard;
-                    await cb.writeText(map(value));
+                    await cb.writeText(text);
                 } catch (err) {
                     console.error(err);
+                    showError("Couldn't copy to the clipboard.");
+                    return;
                 }
                 setCopied(true);
+                showDone(`Copied to clipboard: ${text}`);
             }}
             data-testid={testId}
         >
@@ -934,8 +951,10 @@ export const FlagButton = ({
                     ) || "";
                 if (reason.length == 0) return;
                 if (reason.length > max_size) {
-                    alert(
+                    // Read before the question comes again.
+                    await showImportant(
                         `The report has ${reason.length} characters, but has to have between 0 and ${max_size}. Please adjust accordingly.`,
+                        "note",
                     );
                 } else {
                     success = true;
@@ -949,10 +968,10 @@ export const FlagButton = ({
                     reason,
                 );
                 if (response && "Err" in response) {
-                    alert(`Error: ${response.Err}`);
+                    showError(response.Err);
                     return;
                 }
-                alert("Report accepted! Thank you!");
+                showDone("Report accepted! Thank you!");
             }
         }}
         label={text ? "REPORT" : <Flag />}
@@ -998,7 +1017,7 @@ export const ReportBanner = ({
                                     [name: string]: any;
                                 }>("vote_on_report", domain, id, val);
                                 if (result && "Err" in result) {
-                                    alert(`Error: ${result.Err}`);
+                                    showError(result.Err);
                                     return;
                                 }
                                 const updatedReport =

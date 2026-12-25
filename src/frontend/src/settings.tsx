@@ -5,6 +5,7 @@ import { User, UserFilter } from "./types";
 import { getPublicKey } from "./logins";
 import { setTheme, CUSTOM_THEME_MIN_TOKENS, applyTheme } from "./theme";
 import { Theme } from "./types";
+import { showError, showImportant } from "./notice";
 
 export const Settings = ({ invite }: { invite?: string }) => {
     const user = window.user;
@@ -99,9 +100,11 @@ export const Settings = ({ invite }: { invite?: string }) => {
                 getPublicKey(),
             );
             if (!response || "Err" in response) {
-                return alert(
-                    `Error: ${response?.Err || "couldn't create the account, please try again"}`,
+                await showImportant(
+                    response?.Err ||
+                        "Couldn't create the account, please try again",
                 );
+                return;
             }
         }
         const nameChange = user && user.name != name;
@@ -133,7 +136,7 @@ export const Settings = ({ invite }: { invite?: string }) => {
         for (let i in responses) {
             const response = responses[i];
             if ("Err" in response) {
-                alert(`Error: ${response.Err}`);
+                showError(response.Err);
                 return;
             }
         }
@@ -201,7 +204,7 @@ export const Settings = ({ invite }: { invite?: string }) => {
                                         const result: any =
                                             await window.api.set_avatar(bytes);
                                         if (result && "Err" in result) {
-                                            alert(`Error: ${result.Err}`);
+                                            showError(result.Err);
                                             return;
                                         }
                                         await window.reloadUser();
@@ -215,7 +218,7 @@ export const Settings = ({ invite }: { invite?: string }) => {
                                             const result: any =
                                                 await window.api.remove_avatar();
                                             if (result && "Err" in result) {
-                                                alert(`Error: ${result.Err}`);
+                                                showError(result.Err);
                                                 return;
                                             }
                                             await window.reloadUser();

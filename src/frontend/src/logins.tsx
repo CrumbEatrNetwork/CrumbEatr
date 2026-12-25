@@ -18,6 +18,7 @@ import {
 import { DelegationIdentity, Ed25519KeyIdentity } from "@dfinity/identity";
 import { II_URL, II_DERIVATION_URL, MAINNET_MODE, CANISTER_ID } from "./env";
 import { ApiGenerator } from "./api";
+import { showError, showImportant, showNote } from "./notice";
 
 const isSecurePassword = (password: string): boolean =>
     /^(?=.*?[A-Z])(?=.*?[0-9])(?=.*?[!@#$%^&*()_+\-=[\]{};':"\\|,.<>/?]).{8,}$/.test(
@@ -80,7 +81,7 @@ export const authMethods = [
             // The prompt was closed, or nothing was entered.
             if (!code) return;
             if (!(await window.api.query("check_invite", code))) {
-                alert("Invalid invite");
+                showError("Invalid invite");
                 return;
             }
             location.href = `#/welcome/${code}`;
@@ -266,7 +267,7 @@ export const SeedPhraseForm = ({
                 classNameArg="active"
                 onClick={async () => {
                     if (confirmationRequired && value != confirmedValue) {
-                        alert("Passwords do not match.");
+                        showNote("Passwords do not match.");
                         return;
                     }
                     await callback(value);
@@ -299,8 +300,9 @@ const migrateIfNeeded = async (password: string) => {
         owner: oldId.getPrincipal(),
     });
     if (accountBalance > 0) {
-        alert(
+        await showImportant(
             "Your ICP balance is not empty. Please withdraw all funds before migrating.",
+            "note",
         );
         return oldId;
     }
@@ -349,7 +351,8 @@ const MigrationPasswordMask = ({
             <button
                 className="max_width_col active fat"
                 onClick={() => {
-                    if (password1 != password2) alert("Passwords don't match!");
+                    if (password1 != password2)
+                        showNote("Passwords don't match!");
                     else if (popUpCallback) popUpCallback(password1);
                 }}
             >

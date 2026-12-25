@@ -156,24 +156,20 @@ test.describe("Report and transfer to user", () => {
 
         await page.goto("/#/user/kyle");
         await page.getByTestId("profile-burger-menu").click();
-        const reporting = new Promise((resolve, reject) => {
-            page.on("dialog", async (dialog) => {
-                if (
-                    dialog
-                        .message()
-                        .includes("You are reporting this user to arbiters")
-                ) {
-                    await dialog.accept("mfer");
-                } else if (dialog.message().includes("Report accepted!")) {
-                    await dialog.accept("");
-                    resolve(null);
-                } else {
-                    reject("unexpected error: " + dialog.message());
-                }
-            });
+        page.on("dialog", async (dialog) => {
+            if (
+                dialog
+                    .message()
+                    .includes("You are reporting this user to arbiters")
+            ) {
+                await dialog.accept("mfer");
+            }
         });
         await page.getByRole("button", { name: "REPORT" }).click();
-        await reporting;
+        // The result comes in a message of the app. Any other text here is an error.
+        await expect(page.getByTestId("notice-text")).toHaveText(
+            "Report accepted! Thank you!",
+        );
         await page.waitForTimeout(1000);
     });
 

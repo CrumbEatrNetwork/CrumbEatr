@@ -25,6 +25,7 @@ import { Journal } from "./icons";
 import { PostFeed } from "./post_feed";
 import { DevNomination, PostId, User, UserId } from "./types";
 import { Principal } from "@dfinity/principal";
+import { showError, showImportant } from "./notice";
 
 export const Profile = ({ handle }: { handle: string }) => {
     const [status, setStatus] = React.useState(0);
@@ -170,7 +171,7 @@ export const Profile = ({ handle }: { handle: string }) => {
                                                     amount,
                                                 );
                                             if ("Err" in result) {
-                                                alert(`Error: ${result.Err}`);
+                                                await showImportant(result.Err);
                                                 return;
                                             }
                                             window.reloadUser();
@@ -518,7 +519,7 @@ const DevNominationUI = ({ profile }: { profile: User }) => {
             approve,
         );
         if ("Err" in result) {
-            alert(`Error: ${result.Err}`);
+            showError(result.Err);
         }
         await window.reloadUser();
         const updated = await window.api.query<DevNomination | null>(
@@ -578,7 +579,7 @@ const DevNominationUI = ({ profile }: { profile: User }) => {
                             profile.id,
                         );
                         if ("Err" in result) {
-                            alert(`Error: ${result.Err}`);
+                            showError(result.Err);
                             return;
                         }
                         await window.reloadUser();
@@ -610,7 +611,7 @@ const DevNominationUI = ({ profile }: { profile: User }) => {
                             profile.id,
                         );
                         if ("Err" in result) {
-                            alert(`Error: ${result.Err}`);
+                            showError(result.Err);
                             return;
                         }
                         location.reload();

@@ -152,25 +152,19 @@ test.describe("Upgrades & token transfer flow", () => {
             page.locator('input[type="file"]').click(),
         ]);
 
-        await new Promise((resolve, _reject) => {
-            page.on("dialog", async (dialog) => {
-                if (
-                    dialog
-                        .message()
-                        .includes(
-                            "Do you really want to upload a new binary",
-                        ) ||
-                    dialog.message().includes("Your vote was submitted")
-                ) {
-                    await dialog.accept();
-                }
-                if (dialog.message().includes("Done")) {
-                    await dialog.accept();
-                    resolve(null);
-                }
-            });
-            fileChooser.setFiles([binaryPath]);
+        page.on("dialog", async (dialog) => {
+            if (
+                dialog
+                    .message()
+                    .includes("Do you really want to upload a new binary")
+            ) {
+                await dialog.accept();
+            }
         });
+        await fileChooser.setFiles([binaryPath]);
+        // The result comes in a message of the app, which stays until it is closed.
+        await expect(page.getByTestId("notice-text")).toHaveText("Done!");
+        await page.getByTestId("notice-ok").click();
 
         page.reload();
         await expect(page.getByText("Binary set: true")).toBeVisible();
@@ -179,6 +173,10 @@ test.describe("Upgrades & token transfer flow", () => {
         const buildHash = await hashFile(binaryPath);
         await page.getByTestId("hash-input").fill(buildHash);
         await page.getByRole("button", { name: "SUBMIT HASH" }).click();
+        await expect(page.getByTestId("notice-text")).toContainText(
+            "Your vote was submitted",
+        );
+        await page.getByTestId("notice-ok").click();
         await expect(page.getByText("votes: 100%")).toBeVisible();
         await expect(
             page.getByRole("heading", { name: "Supporters" }),

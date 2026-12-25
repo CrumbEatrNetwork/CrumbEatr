@@ -50,6 +50,7 @@ import {
 import { ProposalView } from "./proposals";
 import { Post, PostId, UserId } from "./types";
 import { MAINNET_MODE } from "./env";
+import { showError, showImportant } from "./notice";
 
 // The text of a post, or of one of its earlier versions.
 const bodyOf = (post: Post, version?: number) => {
@@ -311,7 +312,7 @@ export const PostView = ({
         }
         window.api.call<any>("react", post.id, id).then(async (response) => {
             if (!response || "Err" in response) {
-                alert(`Error: ${response ? response.Err : "no answer"}`);
+                showError(response ? response.Err : "No answer");
                 // The reaction was drawn ahead of the answer. All views of the post go back
                 // to what is really there, or at least to how it was before.
                 let reactions = (await loadPosts([post.id])).pop()?.reactions;
@@ -740,7 +741,7 @@ const PostInfo = ({
                                     amount,
                                 );
                                 if ("Err" in response) {
-                                    alert(`Error: ${response.Err}`);
+                                    await showImportant(response.Err);
                                 } else await callback();
                             }}
                             label={<Coin />}
@@ -836,7 +837,7 @@ const PostInfo = ({
                                                     versions,
                                                 );
                                             if ("Err" in response) {
-                                                alert(`Error: ${response.Err}`);
+                                                showError(response.Err);
                                             } else await callback();
                                         }}
                                         label={<Trash />}

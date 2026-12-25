@@ -24,6 +24,7 @@ import { Ed25519KeyIdentity } from "@dfinity/identity";
 import { Principal } from "@dfinity/principal";
 import { CANISTER_ID, MAINNET_MODE } from "./env";
 import { User } from "./types";
+import { showImportant, showNote } from "./notice";
 
 type Invoice = { paid: boolean; e8s: BigInt; account: number[] };
 
@@ -39,7 +40,7 @@ export const Welcome = () => {
         const result = await window.api.call<any>("mint_credits", 0);
         setLoadingInvoice(false);
         if ("Err" in result) {
-            alert(`Error: ${result.Err}`);
+            await showImportant(result.Err);
             return;
         }
         setInvoice(result.Ok);
@@ -77,7 +78,7 @@ export const Welcome = () => {
                                     identity.getPrincipal().toString() !=
                                     window.principalId
                                 ) {
-                                    alert(
+                                    await showImportant(
                                         "The seed phrase does not match! Please log-out and try again.",
                                     );
                                     return;
@@ -311,7 +312,8 @@ export const Wallet = () => {
                         onClick={async () => {
                             let result =
                                 await window.api.call<any>("withdraw_rewards");
-                            if ("Err" in result) alert(`Error: ${result.Err}`);
+                            if ("Err" in result)
+                                await showImportant(result.Err);
                             await window.reloadUser();
                             setUser(window.user);
                         }}
@@ -356,9 +358,9 @@ export const Wallet = () => {
                                     console.error(response);
                                     // The ledger returns objects. A text means that we don't know
                                     // the result, so nobody should just repeat the transfer.
-                                    alert(
+                                    await showImportant(
                                         typeof response.Err == "string"
-                                            ? `Error: ${response.Err}`
+                                            ? response.Err
                                             : "Transfer failed",
                                     );
                                 }
@@ -374,11 +376,13 @@ export const Wallet = () => {
                                 recipient,
                             );
                             if (typeof response == "string")
-                                alert(`Transfer failed: ${response}`);
+                                await showImportant(
+                                    `Transfer failed: ${response}`,
+                                );
                             await window.reloadUser();
                             setUser(window.user);
                         } catch (e) {
-                            alert(e);
+                            await showImportant(e);
                         }
                     }}
                 />
@@ -433,7 +437,7 @@ export const Wallet = () => {
                             )?.trim() || "";
                         if (!validOptions.includes(input)) {
                             if (input)
-                                alert("Valid options: 0.25, 0.5, or 1-10");
+                                showNote("Valid options: 0.25, 0.5, or 1-10");
                             return;
                         }
                         const credits = Math.round(parseFloat(input) * 1000);
@@ -443,7 +447,7 @@ export const Wallet = () => {
                             credits,
                         );
                         if ("Err" in invoice_result) {
-                            alert(`Error: ${invoice_result.Err}`);
+                            await showImportant(invoice_result.Err);
                             return;
                         }
                         const { account, e8s, paid } = invoice_result.Ok;
@@ -452,8 +456,9 @@ export const Wallet = () => {
                         if (paid) {
                             await window.reloadUser();
                             setUser(window.user);
-                            alert(
+                            await showImportant(
                                 "Your earlier payment was found and converted to credits. Please check your balance before you mint again.",
+                                "note",
                             );
                             return;
                         }
@@ -464,11 +469,11 @@ export const Wallet = () => {
                             amount,
                         );
                         if (typeof response.Err == "string") {
-                            alert(`Error: ${response.Err}`);
+                            await showImportant(response.Err);
                             return;
                         }
                         if ("Err" in response) {
-                            alert(
+                            await showImportant(
                                 `Couldn't transfer ICP for minting. Make sure you have at least ${tokens(
                                     amount + ICP_DEFAULT_FEE,
                                     8,
@@ -478,7 +483,7 @@ export const Wallet = () => {
                         }
                         const result: any = await mintCredits(credits);
                         if ("Err" in result) {
-                            alert(`Error: ${result.Err}`);
+                            await showImportant(result.Err);
                             return;
                         }
                         const invoice = result.Ok;
@@ -515,8 +520,8 @@ export const Wallet = () => {
                                     window.user.id,
                                 );
                             if (!response || "Err" in response) {
-                                alert(
-                                    `Error: ${response?.Err || "couldn't link the wallet"}`,
+                                await showImportant(
+                                    response?.Err || "Couldn't link the wallet",
                                 );
                                 return;
                             }
@@ -541,7 +546,7 @@ export const Wallet = () => {
                             const response: any =
                                 await window.api.unlink_cold_wallet();
                             if (response && "Err" in response) {
-                                alert(`Error: ${response.Err}`);
+                                await showImportant(response.Err);
                                 return;
                             }
                             await window.reloadUser();
@@ -561,7 +566,7 @@ export const Wallet = () => {
                             transaction_fee,
                         );
                         if (typeof response == "string")
-                            alert(`Transfer failed: ${response}`);
+                            await showImportant(`Transfer failed: ${response}`);
                         await window.reloadUser();
                         setUser(window.user);
                     }}

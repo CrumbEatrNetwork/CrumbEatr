@@ -25,6 +25,7 @@ import {
 import { PostView } from "./post";
 import { Extension, Poll as PollType, PostId } from "./types";
 import { PollView } from "./poll";
+import { showError, showNote } from "./notice";
 
 const MAX_IMG_SIZE = 16777216;
 const MAX_SUGGESTED_TAGS = 5;
@@ -89,7 +90,7 @@ export const Form = ({
 
     const handleSubmit = async () => {
         if (value.length == 0 || value.length > max_post_length) {
-            alert(
+            showNote(
                 `Post length should be larger than 0 and shorter than ${max_post_length} characters.`,
             );
             return false;
@@ -113,7 +114,7 @@ export const Form = ({
             (value.match(/!\[.*?\]\(\/blob\/.*?\)/g) || []).length !=
             blobIds.length
         ) {
-            alert(
+            showNote(
                 "You're referencing pictures that are not attached anymore. Please re-upload.",
             );
             setSubmitting(false);
@@ -159,7 +160,7 @@ export const Form = ({
             await addPictures((ev.dataTransfer || ev.target).files);
         } catch (error) {
             // A file that can't be read at all has its own message already.
-            if (error) alert("Error: this file can't be read as a picture.");
+            if (error) showError("This file can't be read as a picture.");
         }
         setDragAndDropping(false);
         setBusy(false);
@@ -172,7 +173,7 @@ export const Form = ({
             let content = await loadFile(file);
             let image = await loadImage(content);
             if (iOS() && image.height * image.width > MAX_IMG_SIZE) {
-                alert("Image resolution should be under 16 megapixels.");
+                showNote("Image resolution should be under 16 megapixels.");
                 return;
             }
             let resized_content = content,
@@ -682,7 +683,8 @@ export const loadFile = (file: any): Promise<ArrayBuffer> => {
     return new Promise((resolve, reject) => {
         reader.onerror = () => {
             reader.abort();
-            reject(alert("Couldn't upload file!"));
+            showError("Couldn't upload file!");
+            reject(undefined);
         };
         reader.onload = () => resolve(reader.result as ArrayBuffer);
         reader.readAsArrayBuffer(file);

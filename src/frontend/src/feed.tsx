@@ -3,6 +3,7 @@ import { currentRealm, HeadBar, setTitle } from "./common";
 import { ToggleButton } from "./common";
 import { PostFeed } from "./post_feed";
 import { PostId, UserId } from "./types";
+import { showError } from "./notice";
 
 const userId = (handle: string) => {
     const users = window.backendCache.users;
@@ -98,7 +99,7 @@ const FeedExtender = ({
                                 >("toggle_following_feed", filter)
                                 .then((result) => {
                                     if (result && "Err" in result) {
-                                        alert(result.Err);
+                                        showError(result.Err);
                                         return;
                                     }
                                     return window.reloadUser();
