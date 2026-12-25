@@ -153,7 +153,7 @@ export const Inbox = () => {
                 </h1>
             )}
             {fresh.map((id) => displayEntry(Number(id)))}
-            {!showArchive && (
+            {!showArchive && archived.length > 0 && (
                 <MoreButton callback={async () => setShowArchive(true)} />
             )}
             {showArchive && archived.length > 0 && (

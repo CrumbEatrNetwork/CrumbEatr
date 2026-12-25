@@ -6,6 +6,7 @@ import {
     loadPosts,
     currentRealm,
     MAX_POST_SIZE_BYTES,
+    NotFound,
 } from "./common";
 import { Extension, Post, PostId } from "./types";
 import { filesToUrls, postMade } from "./post";
@@ -18,11 +19,15 @@ export const PostSubmissionForm = ({
     repost?: PostId;
 }) => {
     const [post, setPost] = React.useState<Post>();
+    const [notFound, setNotFound] = React.useState(false);
 
     const load = async () => {
         if (id == undefined) return;
         const post = (await loadPosts([id])).pop();
-        if (!post) return;
+        if (!post) {
+            if (!isNaN(id)) setNotFound(true);
+            return;
+        }
         setPost(post);
     };
 
@@ -93,11 +98,14 @@ export const PostSubmissionForm = ({
             postId = result.Ok;
             postMade(Number(postId));
         }
+        // The cost went off the credits: the account is read again.
+        window.reloadUser();
         window.resetUI();
         location.href = `#/post/${postId}`;
         return true;
     };
 
+    if (notFound) return <NotFound />;
     if (id != undefined && !isNaN(id) && !post) return null;
 
     return (

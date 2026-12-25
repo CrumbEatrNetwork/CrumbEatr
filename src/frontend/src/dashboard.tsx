@@ -335,13 +335,18 @@ const sizeMb = (size: number | BigInt) => (
 );
 
 const CycleBalance = ({ id }: { id: string }) => {
-    const [cycles, setCycles] = React.useState(-1);
+    // No number before the balance has arrived, and none for a read without an answer.
+    const [cycles, setCycles] = React.useState<number | null>(null);
     React.useEffect(() => {
         window.api
             .query_raw(id, "balance", new ArrayBuffer(0))
-            .then((response: any) => setCycles(intFromBEBytes(response)));
+            .then((response: any) => {
+                if (response) setCycles(intFromBEBytes(response));
+            });
     }, [id]);
     return (
-        <code className="xx_large_text">{show(cycles / 10 ** 12, "T")}</code>
+        <code className="xx_large_text">
+            {cycles == null ? "…" : show(cycles / 10 ** 12, "T")}
+        </code>
     );
 };

@@ -185,6 +185,8 @@ export const PostView = ({
 
     const refPost = React.useRef();
     const refArticle = React.useRef();
+    const opened = React.useRef(false);
+    const broughtIntoView = React.useRef(false);
 
     const loadData = async (preloadedData?: Post) => {
         let data = preloadedData || (await loadPosts([id])).pop();
@@ -208,8 +210,9 @@ export const PostView = ({
         setPost(data);
         // I truly do not understand why this is needed on post pages,
         // but without it, the post page opened from a feed scrolled down
-        // is displayed as scrolled down too.
-        if (prime) window.scrollTo(0, 0);
+        // is displayed as scrolled down too. A later reload of the post leaves the place alone.
+        if (prime && !opened.current) window.scrollTo(0, 0);
+        opened.current = true;
     };
 
     React.useEffect(() => {
@@ -269,6 +272,8 @@ export const PostView = ({
             post.watchers.push(window.user.id);
         setPost({ ...post });
         announce(post, { comment: Number(commentId) });
+        // The cost went off the credits: the account is read again.
+        window.reloadUser();
         toggleInfo(false);
         toggleComments(true);
         return true;
@@ -385,9 +390,12 @@ export const PostView = ({
 
     return (
         <div
-            ref={(post) => {
-                if (post && focused)
-                    post.scrollIntoView({ behavior: "smooth" });
+            ref={(element) => {
+                // A focused post is brought into view once, when it is first drawn.
+                if (element && focused && !broughtIntoView.current) {
+                    broughtIntoView.current = true;
+                    element.scrollIntoView({ behavior: "smooth" });
+                }
             }}
             className={classNameArg}
             data-testid="post-body"

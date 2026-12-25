@@ -19,14 +19,22 @@ export const Search = ({ initQuery }: { initQuery?: string }) => {
     const [timer, setTimer] = React.useState<any>(null);
     const [searching, setSearching] = React.useState(false);
 
+    // The newest search counts: an answer to an earlier one is dropped.
+    const request = React.useRef(0);
+
     const search = async (query: string) => {
         setHint(false);
+        const id = ++request.current;
         if (query.length < 2) {
             setResults([]);
+            setSearching(false);
             return;
         }
         setSearching(true);
-        setResults((await window.api.query("search", query)) || []);
+        const found =
+            (await window.api.query<SearchResult[]>("search", query)) || [];
+        if (id != request.current) return;
+        setResults(found);
         setSearching(false);
     };
 

@@ -149,7 +149,7 @@ export const Settings = ({ invite }: { invite?: string }) => {
 
     return (
         <>
-            <HeadBar title="SETTINGS" shareLink="setting" />
+            <HeadBar title="SETTINGS" shareLink="settings" />
             <div className="spaced column_container">
                 <div className="bottom_half_spaced">
                     User name <span className="accent">[required]</span>

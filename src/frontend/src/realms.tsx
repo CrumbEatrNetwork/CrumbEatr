@@ -700,8 +700,6 @@ export const RealmHeader = ({ name }: { name: string }) => {
     );
 };
 
-let timer: any = null;
-
 export const Realms = () => {
     const [realms, setRealms] = React.useState<[string, Realm][]>([]);
     const [page, setPage] = React.useState(0);
@@ -709,26 +707,48 @@ export const Realms = () => {
     const [order, setOrder] = React.useState("popularity");
     const [noMoreData, setNoMoreData] = React.useState(false);
     const [loading, setLoading] = React.useState(false);
-    const loadRealms = async () => {
+    // The newest request counts: an answer to an earlier one is dropped.
+    const request = React.useRef(0);
+    const timer = React.useRef<any>(null);
+    const opened = React.useRef(false);
+    const orderNow = React.useRef(order);
+    orderNow.current = order;
+    const loadRealms = async (filter: string, page: number) => {
+        const id = ++request.current;
         const data =
             (filter
                 ? await window.api.query<any>("realm_search", filter)
-                : await window.api.query<any>("all_realms", order, page)) || [];
-        if (data.length == 0) {
-            setNoMoreData(true);
-        }
-        setRealms(page == 0 ? data : realms.concat(data));
+                : await window.api.query<any>(
+                      "all_realms",
+                      orderNow.current,
+                      page,
+                  )) || [];
+        if (id != request.current) return;
+        // A search answers with all it found, the list comes in pages.
+        setNoMoreData(!!filter || data.length == 0);
+        setRealms((shown) => (filter || page == 0 ? data : shown.concat(data)));
         setLoading(false);
     };
 
     React.useEffect(() => {
-        loadRealms();
+        loadRealms(filter, page);
     }, [page, order]);
 
     React.useEffect(() => {
+        // Nothing was typed yet when the page opens.
+        if (!opened.current) {
+            opened.current = true;
+            return;
+        }
         setLoading(true);
-        clearTimeout(timer);
-        setTimeout(() => loadRealms(), 500);
+        clearTimeout(timer.current);
+        // One request, once the typing pauses. Without a search word the list starts from its
+        // first page again.
+        timer.current = setTimeout(() => {
+            if (!filter && page != 0) setPage(0);
+            else loadRealms(filter, 0);
+        }, 500);
+        return () => clearTimeout(timer.current);
     }, [filter]);
 
     const user = window.user;
@@ -792,7 +812,14 @@ export const Realms = () => {
                         return (
                             <div
                                 key={name}
-                                onClick={() => {
+                                onClick={(event) => {
+                                    // A link inside the card leads where it says.
+                                    if (
+                                        (event.target as HTMLElement).closest(
+                                            "a",
+                                        )
+                                    )
+                                        return;
                                     location.href = `#/realm/${name}`;
                                 }}
                                 className="stands_out clickable"

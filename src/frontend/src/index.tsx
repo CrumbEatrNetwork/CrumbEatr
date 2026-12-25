@@ -25,6 +25,7 @@ import {
     DisplayFailed,
     tryDecode,
     userChanged,
+    NotFound,
 } from "./common";
 import { Settings } from "./settings";
 import { ApiGenerator } from "./api";
@@ -85,6 +86,7 @@ const renderFrame = (content: React.ReactNode) => {
     if (lastFrame && lastFrame.dataset.hash == location.hash) {
         removeFrame(currentFrame);
         lastFrame.style.display = "block";
+        if (lastFrame.dataset.title) document.title = lastFrame.dataset.title;
         return;
     }
 
@@ -118,9 +120,12 @@ const App = () => {
         window.uiInitialized = false;
     }
 
+    // The page on top keeps its tab title for the way back.
+    const top = stack.lastElementChild as HTMLElement | null;
+    if (top) top.dataset.title = document.title;
     setTitle(handler);
     setUI();
-    if (handler == "realm" && currentRealm() != param) {
+    if (handler == "realm" && param && currentRealm() != param) {
         setRealmUI(param.toUpperCase());
     }
 
@@ -222,10 +227,11 @@ const App = () => {
     } else if (handler == "invites") {
         content = auth(<Invites />);
     } else if (handler == "feed") {
-        const params = param
+        // An address without a tag has no feed.
+        const params = (param || "")
             .split(/\+/)
             .map((tag) => tryDecode(decodeURIComponent, tag));
-        content = <Feed params={params} />;
+        content = param ? <Feed params={params} /> : <NotFound />;
     } else if (handler == "thread") {
         content = <Thread id={parseInt(param)} />;
     } else if (handler == "posts") {

@@ -574,18 +574,21 @@ export const ICPAccountBalance = ({
     units?: boolean;
     heartbeat?: any;
 }) => {
-    const [e8s, setE8s] = React.useState(0 as unknown as BigInt);
+    // Nothing is shown as a balance before one has arrived, and a read that failed doesn't
+    // replace a balance that is there.
+    const [e8s, setE8s] = React.useState<BigInt | null>(null);
     const loadData = async () => {
         const value = await (typeof address == "string"
             ? window.api.icp_account_balance(address)
             : window.api.account_balance(ICP_LEDGER_ID, { owner: address }));
-        setE8s(value);
+        if (Number(value) >= 0) setE8s(value);
     };
 
     React.useEffect(() => {
         loadData();
     }, [address, heartbeat]);
 
+    if (e8s == null) return <code className="xx_large_text">…</code>;
     return icpCode(e8s, decimals, units);
 };
 
@@ -615,12 +618,14 @@ export const TokenBalance = ({
     decimals: number;
     symbol: string;
 }) => {
-    const [balance, setBalance] = React.useState(BigInt(0));
+    const [balance, setBalance] = React.useState<bigint | null>(null);
     React.useEffect(() => {
         window.api
             .account_balance(ledgerId, account)
             .then((n) => setBalance(n));
     }, []);
+    // No number before the balance has arrived.
+    if (balance == null) return "…";
     return `${tokens(Number(balance), decimals)} ${symbol}`;
 };
 

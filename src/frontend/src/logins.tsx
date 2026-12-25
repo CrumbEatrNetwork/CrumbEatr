@@ -77,6 +77,8 @@ export const authMethods = [
         description: "Enter here if you received an invite code",
         login: async () => {
             const code = prompt("Enter your invite code:")?.toLowerCase();
+            // The prompt was closed, or nothing was entered.
+            if (!code) return;
             if (!(await window.api.query("check_invite", code))) {
                 alert("Invalid invite");
                 return;
