@@ -51,6 +51,83 @@ import { ProposalView } from "./proposals";
 import { Post, PostId, UserId } from "./types";
 import { MAINNET_MODE } from "./env";
 
+// The text of a post, or of one of its earlier versions.
+const bodyOf = (post: Post, version?: number) => {
+    let body = post.body;
+    if (version != undefined && !isNaN(version)) {
+        for (let i = post.patches.length - 1; i >= version; i--) {
+            const [_timestamp, patch] = post.patches[i];
+            body = applyPatch(body, patch)[0];
+        }
+    }
+    return body;
+};
+
+// The same post can be on the screen more than once: as a card in a feed and on its own page,
+// for example. A view that adds a reaction or a comment tells the other views of that post, and
+// the views of the posts above it, whose comment counts grow as well.
+type PostChange = {
+    id: PostId;
+    above: PostId[];
+    reaction?: number;
+    comment?: PostId;
+};
+
+const POST_CHANGED = "post_changed";
+
+// The parents of the posts shown so far.
+const parents = new Map<PostId, PostId | undefined>();
+
+const announce = (
+    post: Post,
+    change: { reaction?: number; comment?: PostId },
+) => {
+    const above: PostId[] = [];
+    let id = post.parent;
+    while (id != undefined && !above.includes(id)) {
+        above.push(id);
+        id = parents.get(id);
+    }
+    window.dispatchEvent(
+        new CustomEvent<PostChange>(POST_CHANGED, {
+            detail: { id: post.id, above, ...change },
+        }),
+    );
+};
+
+// Returns the post as it is if it already knows about the change.
+const withChange = (
+    post: Post,
+    { id, above, reaction, comment }: PostChange,
+): Post => {
+    const userId = window.user?.id;
+    if (post.id != id)
+        return comment != undefined && above.includes(post.id)
+            ? { ...post, tree_size: post.tree_size + 1 }
+            : post;
+    if (
+        reaction != undefined &&
+        !Object.values(post.reactions).some((users) => users.includes(userId))
+    )
+        return {
+            ...post,
+            reactions: {
+                ...post.reactions,
+                [reaction]: (post.reactions[reaction] || []).concat(userId),
+            },
+        };
+    if (comment != undefined && !post.children.includes(comment))
+        return {
+            ...post,
+            children: post.children.concat(comment),
+            tree_size: post.tree_size + 1,
+            watchers: post.watchers.includes(userId)
+                ? post.watchers
+                : post.watchers.concat(userId),
+        };
+    return post;
+};
+
 export const PostView = ({
     id,
     data,
@@ -84,8 +161,8 @@ export const PostView = ({
     linksOnly?: boolean;
 }) => {
     const [post, setPost] = React.useState(data);
-    const [body, setBody] = React.useState("");
-    const [urls, setUrls] = React.useState({});
+    const [body, setBody] = React.useState(data ? bodyOf(data, version) : "");
+    const [urls, setUrls] = React.useState(data ? filesToUrls(data.files) : {});
     const [notFound, setNotFound] = React.useState(false);
     const [hidden, setHidden] = React.useState(false);
     const [showComments, toggleComments] = React.useState(!!prime);
@@ -104,14 +181,7 @@ export const PostView = ({
             return;
         }
 
-        let effBody = data.body;
-        if (version != undefined && !isNaN(version)) {
-            for (let i = data.patches.length - 1; i >= version; i--) {
-                const [_timestamp, patch] = data.patches[i];
-                effBody = applyPatch(effBody, patch)[0];
-            }
-        }
-        setBody(effBody);
+        setBody(bodyOf(data, version));
         setUrls(filesToUrls(data.files));
         setPost(data);
         // I truly do not understand why this is needed on post pages,
@@ -126,16 +196,36 @@ export const PostView = ({
 
     React.useEffect(() => {
         const article: any = refArticle.current;
-        if (!prime && article && article.scrollHeight > article.clientHeight) {
-            article.classList.add("overflowing");
-            setShowExpandButton(true);
-        }
-    }, [post]);
+        if (prime || !article) return;
+        // A text is cut off when it is taller than its height limit. It can get there later too,
+        // when its pictures arrive.
+        const check = () => {
+            const limit = parseFloat(getComputedStyle(article).maxHeight);
+            const overflowing = article.scrollHeight > Math.ceil(limit);
+            article.classList.toggle("overflowing", overflowing);
+            setShowExpandButton(overflowing);
+        };
+        check();
+        const observer = new ResizeObserver(check);
+        observer.observe(article);
+        return () => observer.disconnect();
+    }, [post, body, safeToOpen]);
+
+    React.useEffect(() => {
+        const listener = (event: Event) => {
+            const change = (event as CustomEvent<PostChange>).detail;
+            setPost((post) => post && withChange(post, change));
+        };
+        window.addEventListener(POST_CHANGED, listener);
+        return () => window.removeEventListener(POST_CHANGED, listener);
+    }, []);
 
     if (!post) {
         if (notFound) return <NotFound />;
         return <Loading />;
     }
+
+    parents.set(post.id, post.parent);
 
     const commentSubmissionCallback = async (
         comment: string,
@@ -152,7 +242,11 @@ export const PostView = ({
         const commentId = result.Ok;
         post.children.push(Number(commentId));
         post.tree_size += 1;
+        // The backend makes everybody who comments a watcher of the post.
+        if (!post.watchers.includes(window.user.id))
+            post.watchers.push(window.user.id);
         setPost({ ...post });
+        announce(post, { comment: Number(commentId) });
         toggleInfo(false);
         toggleComments(true);
         return true;
@@ -194,6 +288,7 @@ export const PostView = ({
         });
         users.push(userId);
         setPost({ ...post });
+        announce(post, { reaction: id });
         toggleInfo(commentIncoming);
     };
 
@@ -450,25 +545,28 @@ const Comments = ({
         loadPosts();
     }, [heartbeat]);
 
-    if (loading) return <Loading />;
+    if (loading && posts.length == 0) return <Loading />;
 
     return (
-        <ul
-            style={{ marginLeft: level == 1 ? "0.5em" : undefined }}
-            className="comments top_framed"
-        >
-            {posts.map((post) => (
-                <li key={post.id}>
-                    <PostView
-                        id={post.id}
-                        level={level + 1}
-                        data={post}
-                        classNameArg="comment"
-                        isCommentView={true}
-                    />
-                </li>
-            ))}
-        </ul>
+        <>
+            <ul
+                style={{ marginLeft: level == 1 ? "0.5em" : undefined }}
+                className="comments top_framed"
+            >
+                {posts.map((post) => (
+                    <li key={post.id}>
+                        <PostView
+                            id={post.id}
+                            level={level + 1}
+                            data={post}
+                            classNameArg="comment"
+                            isCommentView={true}
+                        />
+                    </li>
+                ))}
+            </ul>
+            {loading && <Loading />}
+        </>
     );
 };
 
@@ -517,21 +615,30 @@ const PostInfo = ({
                             currState={() =>
                                 post.watchers.includes(window.user?.id)
                             }
-                            toggler={() =>
+                            toggler={() => {
+                                // The switch is remembered for the next time this menu opens.
+                                const { watchers } = post;
+                                const index = watchers.indexOf(window.user.id);
+                                if (index < 0) watchers.push(window.user.id);
+                                else watchers.splice(index, 1);
                                 window.api.call(
                                     "toggle_following_post",
                                     post.id,
-                                )
-                            }
+                                );
+                            }}
                         />
                         <button
                             title="Repost"
                             className="max_width_col"
                             onClick={() => {
-                                window.api.call(
-                                    "toggle_following_post",
-                                    post.id,
-                                );
+                                // Whoever reposts starts watching; the call is a switch.
+                                if (!post.watchers.includes(window.user.id)) {
+                                    post.watchers.push(window.user.id);
+                                    window.api.call(
+                                        "toggle_following_post",
+                                        post.id,
+                                    );
+                                }
                                 location.href = `/#/new/repost/${post.id}`;
                             }}
                         >
@@ -778,6 +885,23 @@ const PostInfo = ({
 let reactionIndicatorWidth = 0;
 let progressInterval: any = null;
 let timeStart: any = null;
+let scrollStart = 0;
+
+// Whether the page was moved since a button was pressed: the touch was meant for scrolling then.
+const pageMoved = () => Math.abs(window.scrollY - scrollStart) > 5;
+
+// Whether a finger that went down on a button isn't on it anymore.
+const leftButton = (event: React.TouchEvent) => {
+    const touch = event.touches[0];
+    const box = event.currentTarget.getBoundingClientRect();
+    return (
+        !touch ||
+        touch.clientX < box.left ||
+        touch.clientX > box.right ||
+        touch.clientY < box.top ||
+        touch.clientY > box.bottom
+    );
+};
 
 const PostBar = ({
     post,
@@ -814,21 +938,37 @@ const PostBar = ({
     const newComments =
         window.user && (post.tree_update > window.lastVisit || updatedRecently);
     const ref = React.useRef(null);
+    // Nothing is left to pick once the reaction is there, placed in another view of the post
+    // for example.
+    React.useEffect(() => {
+        if (cantReact) setShowEmojis(false);
+    }, [cantReact]);
     const delay =
         user && "tap_and_hold" in user.settings
             ? Number(user.settings.tap_and_hold)
             : 750;
 
-    const unreact = () => {
-        if (Number(new Date()) - timeStart < delay) {
-            setShowHint(true);
-            setTimeout(() => setShowHint(false), 1000);
-        }
+    const stopGauge = () => {
         clearInterval(progressInterval);
         reactionIndicatorWidth = 0;
         // @ts-ignore
         ref.current?.style.width = 0;
+    };
+
+    const unreact = () => {
+        if (Number(new Date()) - timeStart < delay && !pageMoved()) {
+            setShowHint(true);
+            setTimeout(() => setShowHint(false), 1000);
+        }
+        stopGauge();
         setShowEmojis(false);
+    };
+
+    // The finger or the mouse left the button, or the page was moved: nothing is placed and no
+    // hint is shown.
+    const cancelReact = () => {
+        timeStart = null;
+        stopGauge();
     };
 
     const delayedReact = (id: number) => {
@@ -838,8 +978,14 @@ const PostBar = ({
             unreact();
             return;
         }
+        stopGauge();
         timeStart = new Date();
+        scrollStart = window.scrollY;
         progressInterval = setInterval(() => {
+            if (pageMoved()) {
+                cancelReact();
+                return;
+            }
             reactionIndicatorWidth += 100 / (delay / 50);
             // @ts-ignore
             ref.current?.style.width =
@@ -868,13 +1014,18 @@ const PostBar = ({
                     </div>
                 )}
                 {showEmojis && !showHint && (
-                    <ReactionPicker react={delayedReact} unreact={unreact} />
+                    <ReactionPicker
+                        react={delayedReact}
+                        unreact={unreact}
+                        cancel={cancelReact}
+                    />
                 )}
                 {!showEmojis && !showHint && (
                     <Reactions
                         reactionsMap={post.reactions}
                         react={delayedReact}
                         unreact={unreact}
+                        cancel={cancelReact}
                     />
                 )}
                 {!cantReact && (
@@ -957,9 +1108,11 @@ const PostBar = ({
 export const ReactionPicker = ({
     react,
     unreact,
+    cancel,
 }: {
     react: (id: number) => void;
     unreact: () => void;
+    cancel: () => void;
 }) => (
     <div
         className={`max_width_col ${
@@ -977,8 +1130,11 @@ export const ReactionPicker = ({
                 className="medium_text reaction_button unselected centered"
                 onMouseDown={() => react(reactId)}
                 onMouseUp={unreact}
+                onMouseLeave={cancel}
                 onTouchStart={() => react(reactId)}
                 onTouchEnd={unreact}
+                onTouchMove={(event) => leftButton(event) && cancel()}
+                onTouchCancel={cancel}
                 data-testid="reaction-picker"
             >
                 {reaction2icon(Number(reactId))}
@@ -991,10 +1147,12 @@ export const Reactions = ({
     reactionsMap,
     react,
     unreact,
+    cancel,
 }: {
     reactionsMap: { [id: number]: UserId[] };
     react: (id: number) => void;
     unreact: () => void;
+    cancel: () => void;
 }) => {
     const entries = Object.entries(reactionsMap);
     return (
@@ -1013,8 +1171,11 @@ export const Reactions = ({
                         }
                         onMouseDown={() => react(parseInt(reactId))}
                         onMouseUp={unreact}
+                        onMouseLeave={cancel}
                         onTouchStart={() => react(parseInt(reactId))}
                         onTouchEnd={unreact}
+                        onTouchMove={(event) => leftButton(event) && cancel()}
+                        onTouchCancel={cancel}
                         data-testid={reactId + "-reaction"}
                     >
                         <span className="medium_text right_quarter_spaced">

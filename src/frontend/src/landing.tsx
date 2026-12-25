@@ -1,7 +1,7 @@
 import * as React from "react";
 import { PostFeed } from "./post_feed";
 import { Search } from "./search";
-import { bigScreen, currentRealm, Loading } from "./common";
+import { bigScreen, currentRealm, Loading, NotFound } from "./common";
 import { New, User, Bars, Gem, Infinity, Document, Fire, Realm } from "./icons";
 import { PostId } from "./types";
 
@@ -11,6 +11,23 @@ export const Landing = () => {
     const [feed, setFeed] = React.useState(
         (!currentRealm() && user && user.settings.tab) || "TRENDING",
     );
+    // The page only knows the realms that were active lately. Any other one can be quiet, new,
+    // or not exist at all.
+    const [realmStatus, setRealmStatus] = React.useState(
+        !realm || realm in window.backendCache.realms_data
+            ? "found"
+            : "unknown",
+    );
+    React.useEffect(() => {
+        if (realmStatus != "unknown") return;
+        window.api
+            .query<any[]>("realms", [realm])
+            .then((result) =>
+                setRealmStatus(
+                    result && result.length == 0 ? "missing" : "found",
+                ),
+            );
+    }, []);
     let labels: [JSX.Element, string][] = [
         [<New />, "NEW"],
         [<Fire />, "TRENDING"],
@@ -55,6 +72,9 @@ export const Landing = () => {
             ))}
         </div>
     );
+
+    if (realmStatus == "missing") return <NotFound />;
+    if (realmStatus == "unknown") return <Loading />;
 
     return (
         <>

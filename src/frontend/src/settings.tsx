@@ -57,7 +57,9 @@ export const Settings = ({ invite }: { invite?: string }) => {
         }
     };
 
-    React.useEffect(() => updateData(user), [user]);
+    // Only when the form opens: the account is read again from time to time, and that must not
+    // wipe what is being typed.
+    React.useEffect(() => updateData(user), [user?.id]);
 
     const setSetting = (key: string, e: any) => {
         const newSettings: { [name: string]: string } = {};
@@ -182,7 +184,10 @@ export const Settings = ({ invite }: { invite?: string }) => {
                                 }
                                 alt=""
                             />
-                            <div className="left_spaced column_container">
+                            <div
+                                className="left_spaced column_container"
+                                style={{ minWidth: 0 }}
+                            >
                                 <input
                                     type="file"
                                     accept=".png, .jpg, .jpeg, .gif, image/*"
@@ -534,11 +539,13 @@ export const Settings = ({ invite }: { invite?: string }) => {
                         </select>
                     </>
                 )}
-                <ButtonWithLoading
-                    classNameArg="active"
-                    onClick={submit}
-                    label="SAVE"
-                />
+                <div className="sticky_bottom column_container">
+                    <ButtonWithLoading
+                        classNameArg="active"
+                        onClick={submit}
+                        label="SAVE"
+                    />
+                </div>
             </div>
         </>
     );

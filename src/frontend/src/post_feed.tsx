@@ -35,10 +35,12 @@ export const PostFeed = ({
     const [page, setPage] = React.useState(0);
     const [offset, setOffset] = React.useState(0);
     const [posts, setPosts] = React.useState<Post[]>([]);
-    const [loading, setLoading] = React.useState(false);
+    const [loading, setLoading] = React.useState(true);
+    const [failed, setFailed] = React.useState(false);
     const [displayPageFlipper, setPageVlipperVisibility] =
         React.useState(!thread);
     const [refreshBeat, setRefreshBeat] = React.useState(0);
+    const lastRefresh = React.useRef(0);
 
     React.useEffect(() => {
         if (!refreshRateSecs) return;
@@ -53,26 +55,40 @@ export const PostFeed = ({
         }, refreshRateSecs * 1000);
     }, [refreshBeat, refreshRateSecs]);
 
-    const loadPage = async (page: number) => {
-        // only show the loading indicator on the first load
-        setLoading(refreshBeat == 0);
+    const loadPage = async (page: number, background?: boolean) => {
+        // A refresh in the background shows no loading indicator.
+        setLoading(!background);
+        setFailed(false);
         const loadedPost = await feedLoader(
             page,
             page == 0 ? 0 : offset,
             !!includeComments,
         );
-        if (!loadedPost) return;
+        if (!loadedPost) {
+            // A refresh in the background that got no answer leaves the feed as it is.
+            if (!background) {
+                if (page == 0) setPosts([]);
+                setFailed(true);
+            }
+            setLoading(false);
+            return;
+        }
         let nextPosts = loadedPost.map(expandUser);
         setPosts(page == 0 ? nextPosts : posts.concat(nextPosts));
         if (page == 0 && nextPosts.length > 0) setOffset(nextPosts[0].id);
-        if (nextPosts.length < window.backendCache.config.feed_page_size)
-            setPageVlipperVisibility(false);
+        // A full page means there can be more.
+        setPageVlipperVisibility(
+            !thread &&
+                nextPosts.length >= window.backendCache.config.feed_page_size,
+        );
         setLoading(false);
     };
 
     React.useEffect(() => {
+        const background = refreshBeat != lastRefresh.current;
+        lastRefresh.current = refreshBeat;
         setPage(0);
-        loadPage(0);
+        loadPage(0, background);
     }, [heartbeat, refreshBeat]);
 
     const itemRenderer = (
@@ -116,7 +132,23 @@ export const PostFeed = ({
             {(!loading || page > 0) &&
                 (useGrid ? renderGrid() : renderColumns())}
             {loading && <Loading />}
-            {displayPageFlipper && !loading && posts.length > 0 && (
+            {failed && !loading && (
+                <div className="text_centered vertically_spaced">
+                    <div className="bottom_half_spaced">Couldn't load.</div>
+                    <button className="active" onClick={() => loadPage(page)}>
+                        TRY AGAIN
+                    </button>
+                </div>
+            )}
+            {!failed && !loading && !thread && posts.length == 0 && (
+                <div
+                    className="text_centered vertically_spaced"
+                    style={{ opacity: 0.65 }}
+                >
+                    No crumbs here yet.
+                </div>
+            )}
+            {displayPageFlipper && !loading && !failed && posts.length > 0 && (
                 <div style={{ display: "flex", justifyContent: "center" }}>
                     <button
                         className="pageFlipper"

@@ -178,6 +178,12 @@ export const interleaved = (
         </>
     ));
 
+// Sent on `window` when the data of the signed-in user changed: after it was read again, or
+// when the page changed its own copy.
+export const USER_CHANGED = "user_changed";
+
+export const userChanged = () => window.dispatchEvent(new Event(USER_CHANGED));
+
 export const NotFound = () => (
     <div className="text_centered vertically_spaced">
         <h1 style={{ fontSize: "4em" }}>

@@ -1,13 +1,13 @@
 import * as React from "react";
 import { AuthClient } from "@dfinity/auth-client";
 import { Ed25519KeyIdentity } from "@dfinity/identity";
-import { createRoot } from "react-dom/client";
+import { createRoot, Root } from "react-dom/client";
 import { PostView } from "./post";
 import { PostFeed } from "./post_feed";
 import { Feed } from "./feed";
 import { Thread } from "./thread";
 import { Invites } from "./invites";
-import { Inbox } from "./inbox";
+import { Inbox, markClosedNotifications } from "./inbox";
 import { Journal } from "./journal";
 import { RealmForm, Realms } from "./realms";
 import { Dashboard } from "./dashboard";
@@ -24,6 +24,7 @@ import {
     ErrorBoundary,
     DisplayFailed,
     tryDecode,
+    userChanged,
 } from "./common";
 import { Settings } from "./settings";
 import { ApiGenerator } from "./api";
@@ -56,6 +57,17 @@ const parseHash = (): string[] => {
 const headerRoot = createRoot(document.getElementById("header") as Element);
 const footerRoot = createRoot(document.getElementById("footer") as Element);
 const stack = document.getElementById("stack") as HTMLElement;
+const roots = new Map<Element, Root>();
+
+// Takes a frame off the stack. Its components are unmounted a moment later, so that they can
+// clean up after themselves: right now the frame can be in the middle of drawing itself or of
+// handling a click.
+const removeFrame = (frame: Element) => {
+    const root = roots.get(frame);
+    roots.delete(frame);
+    frame.remove();
+    if (root) setTimeout(() => root.unmount(), 0);
+};
 
 const renderFrame = (content: React.ReactNode) => {
     // This resets the stack.
@@ -71,7 +83,7 @@ const renderFrame = (content: React.ReactNode) => {
     const lastFrame = frames[frames.length - 2];
 
     if (lastFrame && lastFrame.dataset.hash == location.hash) {
-        currentFrame.remove();
+        removeFrame(currentFrame);
         lastFrame.style.display = "block";
         return;
     }
@@ -79,7 +91,9 @@ const renderFrame = (content: React.ReactNode) => {
     let frame = document.createElement("div");
     frame.dataset.hash = location.hash;
     stack.appendChild(frame);
-    createRoot(frame).render(
+    const root = createRoot(frame);
+    roots.set(frame, root);
+    root.render(
         <ErrorBoundary fallback={<DisplayFailed />}>{content}</ErrorBoundary>,
     );
 };
@@ -91,7 +105,6 @@ const App = () => {
         window.principalId ? content : <Unauthorized />;
     const [handler = "", param, param2] = parseHash();
     let subtle = false;
-    let inboxMode = false;
     let content = null;
 
     // If we're in a realm, but navigate outside of realm routes, reset the UI.
@@ -171,7 +184,6 @@ const App = () => {
         } else content = <Realms />;
     } else if (handler == "inbox") {
         content = auth(<Inbox />);
-        inboxMode = true;
     } else if (handler == "transaction") {
         content = <TransactionView id={parseInt(param)} />;
     } else if (handler == "transactions") {
@@ -239,11 +251,7 @@ const App = () => {
 
     headerRoot.render(
         <React.StrictMode>
-            <Header
-                subtle={subtle}
-                inboxMode={inboxMode}
-                route={window.location.hash}
-            />
+            <Header subtle={subtle} route={window.location.hash} />
         </React.StrictMode>,
     );
     renderFrame(<React.StrictMode>{content}</React.StrictMode>);
@@ -284,7 +292,7 @@ const reloadCache = async () => {
     window.resetUI = () => {
         window.uiInitialized = false;
         const frames = Array.from(stack.children);
-        frames.forEach((frame) => frame.remove());
+        frames.forEach(removeFrame);
     };
     if (window.lastSavedUpgrade == 0) {
         window.lastSavedUpgrade = window.backendCache.stats?.last_upgrade || 0;
@@ -346,6 +354,7 @@ AuthClient.create({
         window.reloadUser = async () => {
             let data = await api.query<any>("user", []);
             if (data) {
+                markClosedNotifications(data);
                 window.user = data;
                 window.user.realms.reverse();
                 if (600000 < microSecsSince(window.user.last_activity)) {
@@ -353,6 +362,7 @@ AuthClient.create({
                     api.call("update_last_activity");
                 } else if (window.lastVisit == BigInt(0))
                     window.lastVisit = window.user.last_activity;
+                userChanged();
             }
         };
         setInterval(async () => {

@@ -639,6 +639,21 @@ header {
     max-width: 550px;
 }
 
+/* Keeps the button of a long form within reach: it stays at the bottom of the screen until
+   the end of the form is reached. */
+.sticky_bottom {
+    position: sticky;
+    bottom: 0;
+    padding: 0.5em 8%;
+    background: $background;
+}
+
+/* A file field is as wide as its label by default, wider than a narrow screen. */
+input[type="file"] {
+    max-width: 100%;
+    box-sizing: border-box;
+}
+
 #scroll_up_button {
     display: none;
     color: $dark_background;

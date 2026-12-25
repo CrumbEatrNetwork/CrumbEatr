@@ -6,6 +6,7 @@ import {
     IconToggleButton,
     RealmList,
     ToggleButton,
+    USER_CHANGED,
     UserLink,
 } from "./common";
 import { LoginMasks, logout } from "./logins";
@@ -53,16 +54,12 @@ const holidayLights = (() => {
     );
 })();
 
-let interval: any = null;
-
 export const Header = ({
     subtle,
     route,
-    inboxMode,
 }: {
     subtle?: boolean;
     route: string;
-    inboxMode: boolean;
 }) => {
     const user = window.user;
     const [showLogins, setShowLogins] = React.useState(
@@ -75,7 +72,8 @@ export const Header = ({
 
     const realm = currentRealm();
 
-    const refreshMessageCounter = () =>
+    const refreshMessageCounter = () => {
+        const user = window.user;
         setMessages(
             user
                 ? Object.values(user.notifications).filter(
@@ -83,6 +81,7 @@ export const Header = ({
                   ).length
                 : 0,
         );
+    };
     React.useEffect(() => {
         toggleUserSection(false);
         toggleRealms(false);
@@ -90,10 +89,10 @@ export const Header = ({
     }, [route]);
     React.useEffect(refreshMessageCounter, [user]);
     React.useEffect(() => {
-        if (inboxMode) interval = setInterval(refreshMessageCounter, 1000);
-        else clearInterval(interval);
-        refreshMessageCounter();
-    }, [inboxMode]);
+        window.addEventListener(USER_CHANGED, refreshMessageCounter);
+        return () =>
+            window.removeEventListener(USER_CHANGED, refreshMessageCounter);
+    }, []);
 
     return (
         <>

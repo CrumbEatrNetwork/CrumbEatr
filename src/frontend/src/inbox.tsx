@@ -1,9 +1,27 @@
 import * as React from "react";
-import { HeadBar, MoreButton } from "./common";
+import { HeadBar, MoreButton, userChanged } from "./common";
 import { Content } from "./content";
 import { BellOff, Close } from "./icons";
 import { PostView } from "./post";
-import { Notification, PostId } from "./types";
+import { Notification, PostId, User } from "./types";
+
+// The notifications closed in this session. An answer about the account that was already on its
+// way when one of them was closed still lists it as unread.
+const closed = new Set<number>();
+
+export const markClosedNotifications = (user: User) =>
+    closed.forEach((id) => {
+        if (id in user.notifications) user.notifications[id][1] = true;
+    });
+
+const clearNotifications = (ids: number[]) => {
+    ids.forEach((id) => closed.add(id));
+    window.api.call<any>("clear_notifications", ids).then((response) => {
+        // The backend didn't get it: the next read of the account shows them again.
+        if (response && "Err" in response)
+            ids.forEach((id) => closed.delete(id));
+    });
+};
 
 export const Inbox = () => {
     const [inbox, setInbox] = React.useState<{
@@ -20,11 +38,12 @@ export const Inbox = () => {
     const closeNotifications = (k: number, callback?: () => void) => {
         setClosing(k);
         setTimeout(() => {
-            window.api.call("clear_notifications", [k]);
+            clearNotifications([k]);
             if (callback) callback();
             let inbox = window.user.notifications;
-            inbox[k][1] = true;
+            if (k in inbox) inbox[k][1] = true;
             setInbox({ ...inbox });
+            userChanged();
         }, 80);
     };
 
@@ -116,11 +135,11 @@ export const Inbox = () => {
                 content={
                     <button
                         onClick={() => {
-                            window.api.call(
-                                "clear_notifications",
+                            clearNotifications(
                                 Object.keys(inbox).map((id) => Number(id)),
                             );
                             window.user.notifications = {};
+                            userChanged();
                             location.href = "#/";
                         }}
                     >

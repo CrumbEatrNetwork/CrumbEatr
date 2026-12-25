@@ -546,11 +546,15 @@ export const RealmForm = ({ existingName }: { existingName?: string }) => {
 
 export const RealmHeader = ({ name }: { name: string }) => {
     const [realm, setRealm] = React.useState<Realm>();
+    const [notFound, setNotFound] = React.useState(false);
     const [showInfo, toggleInfo] = React.useState(false);
 
     const loadRealm = async () => {
-        let result = (await window.api.query<Realm[]>("realms", [name])) || [];
-        setRealm(result[0]);
+        setNotFound(false);
+        let result = await window.api.query<Realm[]>("realms", [name]);
+        setRealm(result?.[0]);
+        // An answer without the realm means there is no such realm.
+        setNotFound(!!result && result.length == 0);
     };
 
     React.useEffect(() => {
@@ -560,6 +564,8 @@ export const RealmHeader = ({ name }: { name: string }) => {
 
     setTitle(`realm ${name}`);
 
+    // The page below says that there is no such realm, see `Landing`.
+    if (notFound) return null;
     if (!realm) return <Loading />;
 
     const colors = realmColors(name);
