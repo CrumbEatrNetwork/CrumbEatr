@@ -228,7 +228,7 @@ export const Welcome = () => {
 // The data of a user comes from a single server which could be malicious and show a different address.
 // People send their ICP and tokens to these addresses, so we derive them from the login instead.
 // They always have to be the same, hence we don't show any address if they aren't.
-const ownAddresses = (user: User) => {
+export const ownAddresses = (user: User) => {
     const principal = window.principalId;
     const account = icpAccount(Principal.fromText(principal));
     return user.principal == principal && user.account == account

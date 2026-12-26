@@ -271,6 +271,11 @@ const App = () => {
     renderFrame(<React.StrictMode>{content}</React.StrictMode>);
 };
 
+// Not every read arrives, for example on a phone that just woke up.
+let cacheRetry: any;
+
+// Reads the data all pages need. What can't be read keeps its last value: one missing answer
+// must not empty the names, the realms and the settings of a page that had them already.
 const reloadCache = async () => {
     window.backendCache = window.backendCache || { users: [], recent_tags: [] };
     const [users, recent_tags, stats, config, realms] = await Promise.all([
@@ -282,47 +287,59 @@ const reloadCache = async () => {
             "realms_data",
         ),
     ]);
-
-    // Ensure stats is never null - provide fallback with last_upgrade = 0
-    const safeStats = stats || { last_upgrade: 0 };
-
-    // Ensure config is never null - provide fallback with name
-    const safeConfig = config || { name: "CrumbEatr" };
+    const known = (window.backendCache || {}) as any;
+    const filled = (value: any) =>
+        value && !Array.isArray(value) ? value : undefined;
 
     window.backendCache = {
-        users: (users || []).reduce((acc, [id, name]) => {
-            acc[id] = name;
-            return acc;
-        }, {} as any),
-        rewards: (users || []).reduce((acc, [id, _, karma]) => {
-            acc[id] = karma;
-            return acc;
-        }, {} as any),
-        recent_tags: (recent_tags || []).map(([tag, _]) => tag),
-        realms_data: realms || {},
-        stats: safeStats,
-        config: safeConfig,
+        users: users
+            ? users.reduce((acc, [id, name]) => {
+                  acc[id] = name;
+                  return acc;
+              }, {} as any)
+            : filled(known.users) || {},
+        rewards: users
+            ? users.reduce((acc, [id, _, karma]) => {
+                  acc[id] = karma;
+                  return acc;
+              }, {} as any)
+            : filled(known.rewards) || {},
+        recent_tags: recent_tags
+            ? recent_tags.map(([tag, _]) => tag)
+            : known.recent_tags || [],
+        realms_data: realms || known.realms_data || {},
+        // Never empty: pages read single values of both.
+        stats: stats || known.stats || { last_upgrade: 0 },
+        config: config || known.config || { name: "CrumbEatr" },
     };
     window.resetUI = () => {
         window.uiInitialized = false;
         const frames = Array.from(stack.children);
         frames.forEach(removeFrame);
     };
-    if (window.lastSavedUpgrade == 0) {
-        window.lastSavedUpgrade = window.backendCache.stats?.last_upgrade || 0;
-    } else if (
-        window.lastSavedUpgrade !=
-        (window.backendCache.stats?.last_upgrade || 0)
-    ) {
-        window.lastSavedUpgrade = window.backendCache.stats?.last_upgrade || 0;
-        const banner = document.getElementById("upgrade_banner") as HTMLElement;
-        banner.innerHTML = "New app version is available! Click me to reload.";
-        banner.onclick = () => {
-            banner.innerHTML = "RELOADING...";
-            setTimeout(() => location.reload(), 100);
-        };
-        banner.style.display = "block";
+    // Only numbers that were really read can tell about a new version.
+    if (stats) {
+        const upgrade = stats.last_upgrade || 0;
+        if (window.lastSavedUpgrade == 0) {
+            window.lastSavedUpgrade = upgrade;
+        } else if (window.lastSavedUpgrade != upgrade) {
+            window.lastSavedUpgrade = upgrade;
+            const banner = document.getElementById(
+                "upgrade_banner",
+            ) as HTMLElement;
+            banner.innerHTML =
+                "New app version is available! Click me to reload.";
+            banner.onclick = () => {
+                banner.innerHTML = "RELOADING...";
+                setTimeout(() => location.reload(), 100);
+            };
+            banner.style.display = "block";
+        }
     }
+    // What is missing is asked for again soon, not only at the next regular refresh.
+    clearTimeout(cacheRetry);
+    if (!users || !recent_tags || !stats || !config || !realms)
+        cacheRetry = setTimeout(reloadCache, 30 * 1000);
 };
 
 AuthClient.create({

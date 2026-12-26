@@ -26,6 +26,8 @@ import { PostView } from "./post";
 import { Extension, Poll as PollType, PostId } from "./types";
 import { PollView } from "./poll";
 import { showError, showNote } from "./notice";
+import { buyCredits } from "./forms";
+import { ownAddresses } from "./wallet";
 
 const MAX_IMG_SIZE = 16777216;
 const MAX_SUGGESTED_TAGS = 5;
@@ -60,6 +62,8 @@ export const Form = ({
     const [value, setValue] = React.useState("");
     const [realm, setRealm] = React.useState(realmArg);
     const [submitting, setSubmitting] = React.useState(false);
+    // Drawn again after a purchase, which changes what the member can afford.
+    const [, setBought] = React.useState(0);
     const [lines, setLines] = React.useState(3);
     const [totalCosts, setTotalCosts] = React.useState(0);
     const [dragAndDropping, setDragAndDropping] = React.useState(false);
@@ -130,12 +134,24 @@ export const Form = ({
             } else if (repost != undefined) {
                 extension = { Repost: repost };
             }
-            const result = await submitCallback(
-                value,
-                blobArrays,
-                extension,
-                realm,
-            );
+            let result;
+            try {
+                result = await submitCallback(
+                    value,
+                    blobArrays,
+                    extension,
+                    realm,
+                );
+            } catch (error) {
+                // Without this the form would stay locked while its button works again, and a
+                // second tap could send the same text once more.
+                console.error(error);
+                showError(
+                    "Something went wrong while sending. Please check whether your post is there before you try again.",
+                );
+                setSubmitting(false);
+                return false;
+            }
             if (result) {
                 setValue("");
                 clearTimeout(choresTimer);
@@ -400,8 +416,28 @@ export const Form = ({
         >
             {tooExpensive && (
                 <div className="banner vertically_spaced">
-                    You are low on credits! Please mint credits in{" "}
-                    <a href="#/wallet">your wallet</a> to create this post.
+                    You are low on credits! Please{" "}
+                    <a
+                        href="#"
+                        data-testid="low-credits-buy"
+                        onClick={async (event) => {
+                            event.preventDefault();
+                            const own = ownAddresses(window.user);
+                            if (!own) {
+                                showError(
+                                    "Your wallet couldn't be opened safely. Please reload the page.",
+                                );
+                                return;
+                            }
+                            if (await buyCredits(own)) {
+                                await window.reloadUser();
+                                setBought((count) => count + 1);
+                            }
+                        }}
+                    >
+                        mint credits
+                    </a>{" "}
+                    to create this post.
                 </div>
             )}
             {!showTextField && (

@@ -67,15 +67,19 @@ export type Recipient =
 export type ReadRecipient = Recipient | { problem: string };
 
 const LOST = "Nobody owns this address. Anything sent to it is lost.";
+const STUCK =
+    "This is the app's own address. Nobody can use what is sent to it.";
 
 // Reads a typed or pasted address. Both kinds of address carry a checksum, so a typing mistake is
 // found here and not after the transfer.
 export const readRecipient = (
     input: string,
     // `accounts`: ICP account addresses are accepted too. `own`: the sender's own addresses.
+    // `stuck`: principals that can receive but never send.
     options: {
         accounts: boolean;
         own: { principal: string; account?: string };
+        stuck?: string[];
     },
 ): ReadRecipient => {
     const text = input.replace(/\s+/g, "").toLowerCase();
@@ -125,6 +129,7 @@ export const readRecipient = (
         return { problem: LOST };
     if (canonical == options.own.principal)
         return { problem: "This is your own address." };
+    if (options.stuck?.includes(canonical)) return { problem: STUCK };
     return { kind: "principal", principal, text: canonical };
 };
 

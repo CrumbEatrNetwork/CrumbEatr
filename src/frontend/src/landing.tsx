@@ -8,8 +8,10 @@ import { PostId } from "./types";
 export const Landing = () => {
     const user = window.user;
     const realm = currentRealm();
+    // A realm opens with its newest posts: TRENDING only knows the last four weeks, and most
+    // realms are quieter than that.
     const [feed, setFeed] = React.useState(
-        (!currentRealm() && user && user.settings.tab) || "TRENDING",
+        currentRealm() ? "NEW" : (user && user.settings.tab) || "TRENDING",
     );
     // The page only knows the realms that were active lately. Any other one can be quiet, new,
     // or not exist at all.

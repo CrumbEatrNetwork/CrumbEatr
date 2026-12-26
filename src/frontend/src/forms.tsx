@@ -361,7 +361,11 @@ type SendSpec = {
     // A recipient that is given, or an address that has to be entered.
     to:
         | { name: string }
-        | { accounts: boolean; own: { principal: string; account?: string } };
+        | {
+              accounts: boolean;
+              own: { principal: string; account?: string };
+              stuck?: string[];
+          };
     minimum?: bigint;
     // The balance as far as the page knows it already, and a way to load it. `null`: unknown.
     balanceNow?: bigint;
@@ -968,7 +972,8 @@ export const sendTokens = (ledger: Principal, own: { principal: string }) => {
                 fee: BigInt(transaction_fee),
                 feeLabel: "Fee",
                 wallet: "your wallet",
-                to: { accounts: false, own },
+                // The app's canister is the ledger: it can't send what it receives.
+                to: { accounts: false, own, stuck: [ledger.toText()] },
                 balanceNow: BigInt(window.user.balance),
                 balance: ownTokens,
                 stamped: true,
@@ -1078,7 +1083,14 @@ const BuyCredits = ({
     own: { account: string };
     close: (value?: Closed) => void;
 }) => {
-    const { config, stats } = window.backendCache;
+    // Read once: the numbers of the page can change while the form is open, and a form that is
+    // in the middle of a payment must not depend on them.
+    const [prices] = React.useState(() => ({
+        xdr: BigInt(window.backendCache.stats.e8s_for_one_xdr as any),
+        surcharge: BigInt(
+            window.backendCache.config.alps_surcharge_permyriad ?? 0,
+        ),
+    }));
     const [credits, setCredits] = React.useState(1000);
     // `undefined`: still loading. `null`: couldn't be loaded.
     const [icp, setIcp] = React.useState<bigint | null>();
@@ -1089,8 +1101,12 @@ const BuyCredits = ({
         account: string;
         e8s: bigint;
     }>();
+    // ICP of an earlier payment at the payment address. `null`: unknown.
+    const [waitingIcp, setWaitingIcp] = React.useState<bigint | null>(null);
     const [result, setResult] = React.useState<
         | { kind: "done"; added: number; found: boolean; icp: bigint | null }
+        // The payment was used, so the credits were added, but the new number couldn't be read.
+        | { kind: "used" }
         // `asking`: refused before anything was paid in this form.
         | { kind: "refused"; message: string; asking?: boolean }
         // The payment was sent or may have been sent, but the credits aren't there yet.
@@ -1109,17 +1125,40 @@ const BuyCredits = ({
     };
 
     const loadIcp = () => withLimit(icpBalance(own.account));
+    // A wallet that couldn't be read again keeps its last known value.
+    const refreshIcp = () =>
+        loadIcp().then((value) =>
+            setIcp((known) => (value == null && known != null ? known : value)),
+        );
 
+    // ICP can arrive while the form is open: the wallet is read at every step, when the member
+    // comes back to the page, and every few seconds while a choice or a price is shown.
+    const choosing = stage == "choose" || stage == "check";
     React.useEffect(() => {
-        loadIcp().then(setIcp);
+        if (!choosing) return;
+        refreshIcp();
+        const timer = setInterval(refreshIcp, 10000);
+        const back = () => {
+            if (document.visibilityState == "visible") refreshIcp();
+        };
+        document.addEventListener("visibilitychange", back);
+        return () => {
+            clearInterval(timer);
+            document.removeEventListener("visibilitychange", back);
+        };
+    }, [stage]);
+
+    // The credits as they are now, and not as the page knew them some minutes ago.
+    React.useEffect(() => {
+        withLimit(window.reloadUser()).then(() => {
+            if (!sent.current) before.current = window.user.cycles;
+        });
     }, []);
 
+    const priceOf = (amount: number) =>
+        creditPrice(amount, prices.xdr, prices.surcharge);
     // The price as far as the page can tell. The invoice has the last word.
-    const estimate = creditPrice(
-        credits,
-        BigInt(stats.e8s_for_one_xdr as any),
-        BigInt(config.alps_surcharge_permyriad ?? 0),
-    );
+    const estimate = priceOf(credits);
     const short = (price: bigint) => icp != null && icp < price + ICP_FEE;
 
     // The credits are there. Nothing in here may fail: it would look as if they weren't.
@@ -1146,42 +1185,56 @@ const BuyCredits = ({
 
     // Asks the backend for the invoice: the price and where to pay it. A payment that arrived
     // earlier is converted by the same call.
-    const ask = async () => {
+    const ask = async (amount: number = credits) => {
         if (busy.current) return;
         busy.current = true;
         setStage("asking");
-        try {
-            const response = await window.api.call<any>(
-                "mint_credits",
-                credits,
-            );
-            if (!response || "Err" in response) {
+        // An earlier payment can have been used by a question whose answer got lost.
+        const unanswered = async () => {
+            await withLimit(window.reloadUser());
+            const gained = window.user.cycles - before.current;
+            // Only an amount that can be bought: credits also arrive in other ways.
+            if (CREDIT_AMOUNTS.includes(gained)) await added(true, gained);
+            else
                 setResult({
                     kind: "refused",
                     asking: true,
-                    message:
-                        response && response.Err != UNCLEAR_RESULT
-                            ? String(response.Err)
-                            : "There was no answer. Please try again.",
+                    message: "There was no answer. Please try again.",
                 });
+        };
+        try {
+            if (amount != credits) setCredits(amount);
+            const response = await window.api.call<any>("mint_credits", amount);
+            if (!response || "Err" in response) {
+                if (response && response.Err != UNCLEAR_RESULT)
+                    setResult({
+                        kind: "refused",
+                        asking: true,
+                        message: String(response.Err),
+                    });
+                else await unanswered();
                 setStage("result");
             } else if (response.Ok.paid) {
                 await added(true, response.Ok.credits);
                 setStage("result");
             } else {
-                setInvoice({
-                    account: hex(response.Ok.account),
-                    e8s: BigInt(response.Ok.e8s),
-                });
+                const account = hex(response.Ok.account);
+                setInvoice({ account, e8s: BigInt(response.Ok.e8s) });
+                // Too little for this amount, or the backend had used it.
+                setWaitingIcp(await withLimit(icpBalance(account)));
                 setStage("check");
             }
         } catch (error) {
             console.error(error);
-            setResult({
-                kind: "refused",
-                asking: true,
-                message: "There was no answer. Please try again.",
-            });
+            try {
+                await unanswered();
+            } catch (_) {
+                setResult({
+                    kind: "refused",
+                    asking: true,
+                    message: "There was no answer. Please try again.",
+                });
+            }
             setStage("result");
         }
         busy.current = false;
@@ -1194,16 +1247,59 @@ const BuyCredits = ({
             await added(false, response.Ok.credits);
             return;
         }
-        const reason =
-            response && "Err" in response && response.Err != UNCLEAR_RESULT
-                ? `${capital(String(response.Err))}\n\n`
-                : "";
-        waiting(
-            reason +
-                (sent.current
-                    ? "Your payment was sent, but the credits aren't there yet. Your ICP isn't lost: check again in a moment."
-                    : "No payment has arrived. If your ICP balance went down, check again in a minute; otherwise nothing was paid."),
-        );
+        // The credits can be there although the answer that said so got lost.
+        await withLimit(window.reloadUser());
+        const gained = window.user.cycles - before.current;
+        if (gained >= credits) {
+            await added(false, gained);
+            return;
+        }
+        const SAFE = "Checking again never pays a second time.";
+        if (!response || !("Ok" in response)) {
+            // A refusal of the app, or no answer at all.
+            const reason =
+                response && response.Err != UNCLEAR_RESULT
+                    ? capital(String(response.Err))
+                    : "";
+            waiting(
+                sent.current
+                    ? reason
+                        ? `${reason}\n\nYour payment was sent and your ICP isn't lost. ${SAFE}`
+                        : `Your payment was sent, but no answer came back about the credits. Your ICP isn't lost. ${SAFE}`
+                    : reason
+                      ? `${reason}\n\n${SAFE}`
+                      : `No answer came back, so it isn't known whether a payment arrived. ${SAFE}`,
+            );
+            return;
+        }
+        // An unpaid invoice: the backend asked the ledger itself and found too little at the
+        // payment address. What lies there now tells the rest.
+        const there = invoice
+            ? await withLimit(icpBalance(invoice.account))
+            : null;
+        if (there == null)
+            waiting(
+                sent.current
+                    ? `Your payment was sent, but it couldn't be found out whether the credits were added. Your ICP isn't lost. ${SAFE}`
+                    : `It couldn't be found out whether a payment arrived. ${SAFE}`,
+            );
+        else if (there > ICP_FEE)
+            waiting(
+                `${icpText(there)} are at your payment address, but they weren't turned into credits yet. Your ICP isn't lost: check again in a moment. ${SAFE}`,
+            );
+        else if (sent.current)
+            // It arrived and is gone from there: only a purchase takes it away.
+            setResult({ kind: "used" });
+        else {
+            const wallet = await loadIcp();
+            waiting(
+                "No payment has arrived at your payment address." +
+                    (wallet == null
+                        ? ""
+                        : ` Your ICP wallet holds ${icpText(wallet)}.`) +
+                    " If that is less than before, check again in a minute; otherwise nothing was paid.",
+            );
+        }
     };
 
     const pay = async () => {
@@ -1211,6 +1307,9 @@ const BuyCredits = ({
         busy.current = true;
         setStage("paying");
         try {
+            // What is there before the payment, to recognize the new credits afterwards.
+            await withLimit(window.reloadUser());
+            before.current = window.user.cycles;
             stamp.current = BigInt(Date.now()) * BigInt(1000000);
             const transfer = () =>
                 window.api
@@ -1306,7 +1405,7 @@ const BuyCredits = ({
                             className="form_hint form_bad"
                             data-testid="form-short"
                         >
-                            Not enough ICP for this amount.
+                            Not enough ICP in your wallet for this amount.
                         </div>
                         <div className="form_hint">
                             Send ICP to your account first:{" "}
@@ -1316,6 +1415,9 @@ const BuyCredits = ({
                                     `${account.slice(0, 8)}…${account.slice(-8)}`
                                 }
                             />
+                        </div>
+                        <div className="form_hint" data-testid="form-paid-hint">
+                            Paid already? CONTINUE looks for your payment.
                         </div>
                     </>
                 ) : (
@@ -1330,10 +1432,8 @@ const BuyCredits = ({
                     </button>
                     <button
                         className="active"
-                        disabled={short(estimate)}
-                        data-off={short(estimate)}
                         data-testid="form-continue"
-                        onClick={ask}
+                        onClick={() => ask()}
                     >
                         CONTINUE
                     </button>
@@ -1350,6 +1450,13 @@ const BuyCredits = ({
 
     if (stage == "check" && invoice) {
         const total = invoice.e8s + ICP_FEE;
+        const waits = waitingIcp != null && waitingIcp > ICP_FEE;
+        // The largest amount the waiting ICP pay for by themselves.
+        const covered = waits
+            ? [...CREDIT_AMOUNTS]
+                  .reverse()
+                  .find((amount) => priceOf(amount) <= (waitingIcp as bigint))
+            : undefined;
         return (
             <Shell title={title} step="2 OF 2 · CHECK" onLeave={() => close()}>
                 <div className="form_label">You get</div>
@@ -1379,11 +1486,43 @@ const BuyCredits = ({
                     )}
                 </div>
                 {short(invoice.e8s) && (
-                    <div
-                        className="form_hint form_bad"
-                        data-testid="form-short"
-                    >
-                        Not enough ICP in your wallet for this.
+                    <>
+                        <div
+                            className="form_hint form_bad"
+                            data-testid="form-short"
+                        >
+                            Not enough ICP in your wallet for this.
+                        </div>
+                        <div className="form_hint">
+                            Send ICP to your account:{" "}
+                            <CopyToClipboard
+                                value={own.account}
+                                displayMap={(account) =>
+                                    `${account.slice(0, 8)}…${account.slice(-8)}`
+                                }
+                            />
+                        </div>
+                    </>
+                )}
+                {waits && (
+                    <div className="form_hint" data-testid="form-waiting">
+                        <span>{icpText(waitingIcp as bigint)}</span> from an
+                        earlier payment of yours are waiting at your payment
+                        address.{" "}
+                        {covered
+                            ? `That pays for ${creditsText(covered)}.`
+                            : "That isn't enough for an amount by itself: it comes back to your wallet with your next purchase."}
+                    </div>
+                )}
+                {covered && (
+                    <div className="form_buttons">
+                        <button
+                            className="active"
+                            data-testid="form-use-waiting"
+                            onClick={() => ready && ask(covered)}
+                        >
+                            GET {creditsText(covered).toUpperCase()} WITH IT
+                        </button>
                     </div>
                 )}
                 <div className="form_buttons">
@@ -1426,6 +1565,29 @@ const BuyCredits = ({
                             : undefined
                     }
                     rows={doneRows(result.icp)}
+                    buttons={
+                        <button
+                            ref={resultButton}
+                            className="active"
+                            data-testid="form-close"
+                            onClick={settled(() => close("done"))}
+                        >
+                            OK
+                        </button>
+                    }
+                />
+            </Shell>
+        );
+
+    if (result.kind == "used")
+        return (
+            <Shell title={title} centered={true} onLeave={() => close("done")}>
+                <ResultView
+                    kind="done"
+                    headline="Payment used"
+                    text={
+                        "Your payment arrived and was used, so your credits were added.\n\nThis page couldn't read your new number of credits: you see it in your wallet, or after reloading the page."
+                    }
                     buttons={
                         <button
                             ref={resultButton}

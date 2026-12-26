@@ -91,9 +91,13 @@ export const PostSubmissionForm = ({
                 );
             }
             if (failed(result)) return false;
-            // this is the rare case when a blob triggers the creation of a new bucket
-            if (window.backendCache.stats.buckets.length == 0) {
-                await window.reloadCache();
+            // This is the rare case when a blob triggers the creation of a new bucket. The post
+            // exists at this point, so nothing in here may fail.
+            try {
+                if (window.backendCache.stats.buckets?.length === 0)
+                    await window.reloadCache();
+            } catch (error) {
+                console.error(error);
             }
             postId = result.Ok;
             postMade(Number(postId));
