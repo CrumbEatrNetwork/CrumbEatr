@@ -1595,3 +1595,273 @@ button.notice_ok {
         animation: none;
     }
 }
+
+/* The forms that move ICP, tokens or credits (forms.tsx). The marks have fixed colours with black
+   text on them, so they can be read in every theme. */
+.form_backdrop {
+    position: fixed;
+    z-index: 99;
+    left: 0;
+    top: 0;
+    width: 100%;
+    height: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    box-sizing: border-box;
+    padding: 1em;
+    background: rgba(0, 0, 0, 0.66);
+    touch-action: none;
+    animation: notice_fade 0.15s ease-out;
+}
+
+.form_card {
+    width: 100%;
+    max-width: 26em;
+    max-height: 100%;
+    box-sizing: border-box;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    touch-action: pan-y;
+    padding: 1.1em 1em 1em;
+}
+
+.form_centered {
+    text-align: center;
+}
+
+.form_centered .form_buttons {
+    justify-content: center;
+}
+
+.form_centered .form_rows {
+    text-align: left;
+}
+
+.form_title {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 1em;
+    font-size: large;
+    font-weight: bold;
+    letter-spacing: 0.04em;
+}
+
+.form_step {
+    font-size: x-small;
+    letter-spacing: 0.08em;
+    white-space: nowrap;
+    opacity: 0.6;
+}
+
+.form_label {
+    display: block;
+    margin: 1em 0 0.35em;
+    font-size: small;
+    opacity: 0.7;
+}
+
+.form_input {
+    box-sizing: border-box;
+    width: 100%;
+    border-radius: 5px;
+    background: $dark_background;
+    border: 2px solid #000000;
+}
+
+/* Nothing smaller than 16px in a field: phones zoom into smaller ones. */
+textarea.form_address {
+    display: block;
+    font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+    font-size: 16px;
+    line-height: 1.4;
+    word-break: break-all;
+}
+
+.form_amount {
+    display: flex;
+    align-items: center;
+    padding-right: 0.4em;
+}
+
+.form_amount input {
+    flex: 1;
+    min-width: 0;
+    border: none;
+    background: transparent;
+}
+
+.form_input.form_input_bad {
+    border-color: #ff6b47;
+}
+
+.form_unit {
+    margin: 0 0.5em;
+    white-space: nowrap;
+    opacity: 0.7;
+}
+
+button.form_max {
+    padding: 0.2em 0.6em;
+    font-size: small;
+}
+
+.form_hint {
+    min-height: 1.3em;
+    margin-top: 0.4em;
+    font-size: small;
+    opacity: 0.75;
+    overflow-wrap: anywhere;
+}
+
+.form_hint.form_good,
+.form_hint.form_bad {
+    opacity: 1;
+}
+
+.form_hint > span {
+    white-space: nowrap;
+}
+
+.form_hint.form_good::before,
+.form_hint.form_bad::before {
+    display: inline-block;
+    margin-right: 0.5em;
+    padding: 0 0.45em;
+    border-radius: 3px;
+    color: #000000;
+    font-weight: bold;
+}
+
+.form_hint.form_good::before {
+    content: "\2713";
+    background: #75fba5;
+}
+
+.form_hint.form_bad::before {
+    content: "!";
+    background: #ff6b47;
+}
+
+.form_rows {
+    margin-top: 1em;
+    border-top: 1px solid $frame;
+}
+
+.form_row {
+    display: flex;
+    justify-content: space-between;
+    gap: 1em;
+    padding: 0.5em 0;
+    border-bottom: 1px solid $frame;
+}
+
+.form_row_label {
+    opacity: 0.7;
+}
+
+.form_row > :last-child {
+    text-align: right;
+    white-space: nowrap;
+}
+
+.form_row_strong {
+    font-weight: bold;
+}
+
+.form_row_strong .form_row_label {
+    opacity: 1;
+}
+
+.form_row .form_bad,
+.form_groups .form_mark {
+    padding: 0 0.3em;
+    border-radius: 3px;
+    color: #000000;
+}
+
+.form_row .form_bad {
+    background: #ff6b47;
+}
+
+.form_groups .form_mark {
+    background: #75fba5;
+}
+
+.form_big {
+    margin: 0.1em 0;
+    font-size: x-large;
+    font-weight: bold;
+    overflow-wrap: anywhere;
+}
+
+.form_given {
+    font-size: large;
+    font-weight: bold;
+    overflow-wrap: anywhere;
+}
+
+.form_text {
+    margin: 0.6em 0 0.2em;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+.form_groups {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.35em 0.5em;
+    padding: 0.6em 0.7em;
+    border-radius: 5px;
+    background: $dark_background;
+    font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+    font-size: 0.95em;
+    user-select: text;
+    -webkit-user-select: text;
+}
+
+.form_buttons {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 0.8em;
+    margin-top: 1.2em;
+    padding-right: 0.3em;
+}
+
+.form_buttons button {
+    min-width: 5.5em;
+}
+
+.form_buttons button[data-off="true"] {
+    opacity: 0.35;
+    cursor: default;
+}
+
+.form_choices {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 0.5em;
+}
+
+button.form_choice {
+    padding: 0.55em 0;
+    font-weight: normal;
+}
+
+button.form_choice.form_choice_on {
+    background: #75fba5;
+    color: #000000;
+    font-weight: bold;
+}
+
+.form_working {
+    padding: 1em 0 0.5em;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .form_backdrop {
+        animation: none;
+    }
+}

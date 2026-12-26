@@ -1,6 +1,6 @@
 import { test, expect, Page } from "@playwright/test";
 import { resolve } from "node:path";
-import { exec } from "./command";
+import { closeForm, confirmForm, exec } from "./command";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 
@@ -91,28 +91,15 @@ test.describe("Upgrades & token transfer flow", () => {
 
         await expect(page.getByTestId("token-balance")).toHaveText("20");
 
-        const transferExecuted = new Promise((resolve, _reject) => {
-            page.on("dialog", async (dialog) => {
-                if (
-                    dialog.message().includes("Enter the recipient principal")
-                ) {
-                    await dialog.accept("bpqth-gaaaa-aaaaj-qntfq-cai");
-                }
-                if (dialog.message().includes("Enter the amount")) {
-                    await dialog.accept("5");
-                }
-                if (dialog.message().includes("You are transferring")) {
-                    await dialog.accept();
-                    await page.waitForLoadState("networkidle");
-                    await page.waitForTimeout(3000);
-                    resolve(null);
-                }
-            });
-        });
-
+        // The form checks the address and the amount, shows both again, and sends from its
+        // second step.
         await page.getByTestId("tokens-transfer-button").click();
-
-        await transferExecuted;
+        await page
+            .getByTestId("form-recipient")
+            .fill("bpqth-gaaaa-aaaaj-qntfq-cai");
+        await page.getByTestId("form-amount").fill("5");
+        await confirmForm(page, /^5 \S+ sent$/);
+        await closeForm(page);
 
         await expect(page.getByTestId("token-balance")).toHaveText("14.75");
         await page.getByTestId("token-balance").click();

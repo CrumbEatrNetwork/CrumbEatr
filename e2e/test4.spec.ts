@@ -1,5 +1,5 @@
 import { test, expect, Page } from "@playwright/test";
-import { exec } from "./command";
+import { closeForm, confirmForm, exec } from "./command";
 
 test.describe.configure({ mode: "serial" });
 
@@ -92,32 +92,27 @@ test.describe("Report and transfer to user", () => {
     test("Mint credits and send to user", async () => {
         await page.goto("/");
         await page.getByTestId("toggle-user-section").click();
-        page.on("dialog", async (dialog) => {
-            if (dialog.message().includes("Enter credit amount")) {
-                await dialog.accept("1");
-            }
-        });
-        await page.getByRole("button", { name: "MINT" }).click();
-        await page.waitForTimeout(10000);
-        const creditsBalance = Number(
-            (await page.getByTestId("credits-balance").textContent()).replace(
-                ",",
-                "",
-            ),
-        );
-        expect(creditsBalance).toBeGreaterThanOrEqual(1900);
+        await page.getByTestId("mint-credits-button").click();
+        await page.getByTestId("form-credits-1000").click();
+        await confirmForm(page, "1,000 credits added");
+        await closeForm(page);
+        // The wallet loads the account again after the form, so keep looking for a moment.
+        await expect(async () => {
+            const creditsBalance = Number(
+                (
+                    await page.getByTestId("credits-balance").textContent()
+                ).replace(",", ""),
+            );
+            expect(creditsBalance).toBeGreaterThanOrEqual(1900);
+        }).toPass({ timeout: 10000 });
 
         await page.goto("/#/user/jane");
         await page.getByTestId("profile-burger-menu").click();
-        page.on("dialog", async (dialog) => {
-            if (dialog.message().includes("Enter the amount")) {
-                await dialog.accept("1600");
-            }
-            if (dialog.message().includes("You are transferring")) {
-                await dialog.accept();
-            }
-        });
         await page.getByRole("button", { name: "SEND CREDITS" }).click();
+        await expect(page.getByTestId("form-to")).toHaveText("@jane");
+        await page.getByTestId("form-amount").fill("1600");
+        await confirmForm(page, "1,600 credits sent");
+        await closeForm(page);
         await expect(page.locator("div:has-text('CREDITS') > code")).toHaveText(
             /1,6\d\d/,
         );
@@ -198,31 +193,16 @@ test.describe("Report and transfer to user", () => {
 
         await expect(page.getByTestId("token-balance")).toHaveText("20");
 
-        const transferExecuted = new Promise((resolve, _reject) => {
-            page.on("dialog", async (dialog) => {
-                if (
-                    dialog.message().includes("Enter the recipient principal")
-                ) {
-                    // Joe's principal
-                    await dialog.accept(
-                        "62pp3-suqb6-5endn-psc4d-2ytvb-xatk2-5pp6u-qwhpd-u3ko3-npsin-qae",
-                    );
-                }
-                if (dialog.message().includes("Enter the amount")) {
-                    await dialog.accept("5");
-                }
-                if (dialog.message().includes("You are transferring")) {
-                    await dialog.accept();
-                    await page.waitForLoadState("networkidle");
-                    await page.waitForTimeout(3000);
-                    resolve(null);
-                }
-            });
-        });
-
         await page.getByTestId("tokens-transfer-button").click();
-
-        await transferExecuted;
+        // Joe's principal
+        await page
+            .getByTestId("form-recipient")
+            .fill(
+                "62pp3-suqb6-5endn-psc4d-2ytvb-xatk2-5pp6u-qwhpd-u3ko3-npsin-qae",
+            );
+        await page.getByTestId("form-amount").fill("5");
+        await confirmForm(page, /^5 \S+ sent$/);
+        await closeForm(page);
 
         await page.goto("/#/user/joe");
         await expect(page.locator("div:has-text('TOKENS') > a")).toHaveText(

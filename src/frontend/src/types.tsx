@@ -332,6 +332,9 @@ declare global {
                 post_deletion_penalty_factor: number;
                 token_symbol: string;
                 transaction_fee: number;
+                credit_transaction_fee?: number;
+                minimal_tip?: number;
+                alps_surcharge_permyriad?: number;
                 maximum_supply: number;
                 proposal_approval_threshold: number;
                 name: string;

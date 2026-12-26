@@ -25,7 +25,8 @@ import { Journal } from "./icons";
 import { PostFeed } from "./post_feed";
 import { DevNomination, PostId, User, UserId } from "./types";
 import { Principal } from "@dfinity/principal";
-import { showError, showImportant } from "./notice";
+import { showError } from "./notice";
+import { sendCredits } from "./forms";
 
 export const Profile = ({ handle }: { handle: string }) => {
     const [status, setStatus] = React.useState(0);
@@ -152,28 +153,8 @@ export const Profile = ({ handle }: { handle: string }) => {
                                         label="SEND CREDITS"
                                         classNameArg="max_width_col"
                                         onClick={async () => {
-                                            const amount = parseInt(
-                                                prompt(
-                                                    `Enter the amount (fee: 1 credit)`,
-                                                ) || "",
-                                            );
-                                            if (!amount) return;
-                                            if (
-                                                !confirm(
-                                                    `You are transferring ${amount} credits to @${profile.name}`,
-                                                )
-                                            )
+                                            if (!(await sendCredits(profile)))
                                                 return;
-                                            let result =
-                                                await window.api.call<any>(
-                                                    "transfer_credits",
-                                                    profile.id,
-                                                    amount,
-                                                );
-                                            if ("Err" in result) {
-                                                await showImportant(result.Err);
-                                                return;
-                                            }
                                             window.reloadUser();
                                             await updateState();
                                         }}

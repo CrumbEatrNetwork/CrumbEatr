@@ -9,12 +9,7 @@ import {
     ButtonWithLoading,
     bigScreen,
     USD_PER_XDR,
-    ICP_LEDGER_ID,
     icpAccount,
-    icrcTransfer,
-    parseNumber,
-    tokens,
-    ICP_DEFAULT_FEE,
     HASH_ITERATIONS,
     hash,
 } from "./common";
@@ -24,7 +19,8 @@ import { Ed25519KeyIdentity } from "@dfinity/identity";
 import { Principal } from "@dfinity/principal";
 import { CANISTER_ID, MAINNET_MODE } from "./env";
 import { User } from "./types";
-import { showImportant, showNote } from "./notice";
+import { showImportant } from "./notice";
+import { buyCredits, sendIcp, sendTokens } from "./forms";
 
 type Invoice = { paid: boolean; e8s: BigInt; account: number[] };
 
@@ -250,11 +246,8 @@ const shortenPrincipal = (principal: string) => {
 
 export const Wallet = () => {
     const [user, setUser] = React.useState(window.user);
-    const mintCredits = async (credits: number) =>
-        await window.api.call("mint_credits", credits);
 
-    let { token_symbol, token_decimals, transaction_fee } =
-        window.backendCache.config;
+    let { token_symbol } = window.backendCache.config;
 
     const addresses = ownAddresses(user);
     if (!addresses)
@@ -323,66 +316,9 @@ export const Wallet = () => {
                     label="SEND"
                     testId="icp-transfer-button"
                     onClick={async () => {
-                        try {
-                            const recipient =
-                                prompt(
-                                    "Enter the recipient principal or ICP account address",
-                                )?.trim() || "";
-                            if (!recipient) return;
-                            if (recipient.length == 64) {
-                                const amount = parseNumber(
-                                    prompt(
-                                        `Enter the amount (fee: ${tokens(
-                                            ICP_DEFAULT_FEE,
-                                            8,
-                                        )} ICP)`,
-                                    )?.trim() || "",
-                                    8,
-                                );
-                                if (
-                                    !amount ||
-                                    !confirm(
-                                        `You are transferring\n\n${tokens(
-                                            amount,
-                                            8,
-                                        )} ICP\n\nto\n\n${recipient}`,
-                                    )
-                                )
-                                    return;
-                                let response: any =
-                                    await window.api.icp_transfer(
-                                        recipient,
-                                        amount,
-                                    );
-                                if ("Err" in response) {
-                                    console.error(response);
-                                    // The ledger returns objects. A text means that we don't know
-                                    // the result, so nobody should just repeat the transfer.
-                                    await showImportant(
-                                        typeof response.Err == "string"
-                                            ? response.Err
-                                            : "Transfer failed",
-                                    );
-                                }
-                                await window.reloadUser();
-                                setUser(window.user);
-                                return;
-                            }
-                            const response = await icrcTransfer(
-                                ICP_LEDGER_ID,
-                                "ICP",
-                                8,
-                                ICP_DEFAULT_FEE,
-                                recipient,
-                            );
-                            if (typeof response == "string")
-                                await showImportant(
-                                    `Transfer failed: ${response}`,
-                                );
+                        if (await sendIcp(addresses)) {
                             await window.reloadUser();
                             setUser(window.user);
-                        } catch (e) {
-                            await showImportant(e);
                         }
                     }}
                 />
@@ -411,83 +347,9 @@ export const Wallet = () => {
                 <h2 className="max_width_col">Credits</h2>
                 <ButtonWithLoading
                     label="MINT"
+                    testId="mint-credits-button"
                     onClick={async () => {
-                        const validOptions = [
-                            "0.25",
-                            ".25",
-                            "0.5",
-                            ".5",
-                            "0.50",
-                            ".50",
-                            "1",
-                            "2",
-                            "3",
-                            "4",
-                            "5",
-                            "6",
-                            "7",
-                            "8",
-                            "9",
-                            "10",
-                        ];
-                        const input =
-                            prompt(
-                                "Enter credit amount: 0.25, 0.5, or 1-10 (in 1000s)",
-                                "1",
-                            )?.trim() || "";
-                        if (!validOptions.includes(input)) {
-                            if (input)
-                                showNote("Valid options: 0.25, 0.5, or 1-10");
-                            return;
-                        }
-                        const credits = Math.round(parseFloat(input) * 1000);
-
-                        const invoice_result = await window.api.call<any>(
-                            "mint_credits",
-                            credits,
-                        );
-                        if ("Err" in invoice_result) {
-                            await showImportant(invoice_result.Err);
-                            return;
-                        }
-                        const { account, e8s, paid } = invoice_result.Ok;
-                        // An earlier payment was still waiting, after a transfer without an
-                        // answer for example: it was just used. Paying again would buy twice.
-                        if (paid) {
-                            await window.reloadUser();
-                            setUser(window.user);
-                            await showImportant(
-                                "Your earlier payment was found and converted to credits. Please check your balance before you mint again.",
-                                "note",
-                            );
-                            return;
-                        }
-                        const userSubaccount = hex(account);
-                        const amount = Number(e8s);
-                        const response: any = await window.api.icp_transfer(
-                            userSubaccount,
-                            amount,
-                        );
-                        if (typeof response.Err == "string") {
-                            await showImportant(response.Err);
-                            return;
-                        }
-                        if ("Err" in response) {
-                            await showImportant(
-                                `Couldn't transfer ICP for minting. Make sure you have at least ${tokens(
-                                    amount + ICP_DEFAULT_FEE,
-                                    8,
-                                )} ICP on your wallet and try again.`,
-                            );
-                            return;
-                        }
-                        const result: any = await mintCredits(credits);
-                        if ("Err" in result) {
-                            await showImportant(result.Err);
-                            return;
-                        }
-                        const invoice = result.Ok;
-                        if (invoice.paid) {
+                        if (await buyCredits(addresses)) {
                             await window.reloadUser();
                             setUser(window.user);
                         }
@@ -559,16 +421,15 @@ export const Wallet = () => {
                     label="SEND"
                     testId="tokens-transfer-button"
                     onClick={async () => {
-                        const response = await icrcTransfer(
-                            Principal.fromText(CANISTER_ID),
-                            token_symbol,
-                            token_decimals,
-                            transaction_fee,
-                        );
-                        if (typeof response == "string")
-                            await showImportant(`Transfer failed: ${response}`);
-                        await window.reloadUser();
-                        setUser(window.user);
+                        if (
+                            await sendTokens(
+                                Principal.fromText(CANISTER_ID),
+                                addresses,
+                            )
+                        ) {
+                            await window.reloadUser();
+                            setUser(window.user);
+                        }
                     }}
                 />
             </div>

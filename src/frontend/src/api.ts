@@ -87,18 +87,40 @@ export type Backend = {
         account: IcrcAccount,
     ) => Promise<bigint>;
 
-    icp_transfer: (account: string, e8s: number) => Promise<JsonValue>;
+    icp_transfer: (
+        account: string,
+        e8s: number | bigint,
+        createdAt?: bigint,
+    ) => Promise<JsonValue>;
 
     icrc_transfer: (
         token: Principal,
         recipient: Principal,
-        amount: number,
-        fee: number,
-    ) => Promise<string | number>;
+        amount: number | bigint,
+        fee: number | bigint,
+        createdAt?: bigint,
+    ) => Promise<IcrcTransferResult>;
 };
 
+// The result of a token transfer. `error` is the ledger's name for its refusal, `InsufficientFunds`
+// for example. It is empty if no answer came back from the ledger: then nobody knows whether the
+// transfer was made.
+export type IcrcTransferResult =
+    | { sent: true }
+    | { sent: false; error: string; message: string };
+
+// The refusals of the ICP ledger's `transfer`, with their names.
+const IcpTokens = IDL.Record({ e8s: IDL.Nat64 });
+const IcpTransferError = IDL.Variant({
+    BadFee: IDL.Record({ expected_fee: IcpTokens }),
+    InsufficientFunds: IDL.Record({ balance: IcpTokens }),
+    TxTooOld: IDL.Record({ allowed_window_nanos: IDL.Nat64 }),
+    TxCreatedInFuture: IDL.Null,
+    TxDuplicate: IDL.Record({ duplicate_of: IDL.Nat64 }),
+});
+
 // If we get no answer, the call could still have been executed.
-const UNCLEAR_RESULT =
+export const UNCLEAR_RESULT =
     "there was no answer, please reload the page and check the result before you try again";
 
 export const ApiGenerator = (
@@ -446,12 +468,15 @@ export const ApiGenerator = (
             ).e8s;
         },
 
+        // With a creation time the ledger recognizes a transfer that is sent a second time, so
+        // repeating one that got no answer can't pay twice.
         icrc_transfer: async (
             token: Principal,
             recipient: Principal,
-            amount: number,
-            fee: number,
-        ) => {
+            amount: number | bigint,
+            fee: number | bigint,
+            createdAt?: bigint,
+        ): Promise<IcrcTransferResult> => {
             try {
                 const canister = IcrcLedgerCanister.create({
                     canisterId: Principal.from(token),
@@ -461,23 +486,35 @@ export const ApiGenerator = (
                     to: { owner: recipient, subaccount: [] },
                     amount: BigInt(amount),
                     fee: BigInt(fee),
+                    created_at_time: createdAt,
                 });
-                return amount;
+                return { sent: true };
             } catch (e) {
                 const err = e as IcrcTransferError<any>;
-                if (!err.errorType) return err.message;
+                if (!err.errorType) {
+                    console.error(e);
+                    return { sent: false, error: "", message: UNCLEAR_RESULT };
+                }
+                const error = Object.keys(err.errorType)[0];
                 // Either our own explanation or the name of the error, e.g. `InsufficientFunds`.
-                return (
-                    err.errorType.GenericError?.message ||
-                    Object.keys(err.errorType)[0]
-                        .replace(/([A-Z])/g, " $1")
-                        .trim()
-                        .toLowerCase()
-                );
+                return {
+                    sent: false,
+                    error,
+                    message:
+                        err.errorType.GenericError?.message ||
+                        error
+                            .replace(/([A-Z])/g, " $1")
+                            .trim()
+                            .toLowerCase(),
+                };
             }
         },
 
-        icp_transfer: async (account: string, e8s: number) => {
+        icp_transfer: async (
+            account: string,
+            e8s: number | bigint,
+            createdAt?: bigint,
+        ) => {
             const arg = IDL.encode(
                 [
                     IDL.Record({
@@ -485,6 +522,9 @@ export const ApiGenerator = (
                         amount: IDL.Record({ e8s: IDL.Nat64 }),
                         fee: IDL.Record({ e8s: IDL.Nat64 }),
                         memo: IDL.Nat64,
+                        created_at_time: IDL.Opt(
+                            IDL.Record({ timestamp_nanos: IDL.Nat64 }),
+                        ),
                     }),
                 ],
                 [
@@ -493,6 +533,10 @@ export const ApiGenerator = (
                         amount: { e8s },
                         fee: { e8s: ICP_DEFAULT_FEE },
                         memo: 0,
+                        created_at_time:
+                            createdAt === undefined
+                                ? []
+                                : [{ timestamp_nanos: createdAt }],
                     },
                 ],
             );
@@ -500,10 +544,18 @@ export const ApiGenerator = (
             if ("Err" in response) {
                 return response;
             }
-            return IDL.decode(
-                [IDL.Variant({ Ok: IDL.Nat64, Err: IDL.Unknown })],
-                response,
-            )[0] as any;
+            try {
+                return IDL.decode(
+                    [IDL.Variant({ Ok: IDL.Nat64, Err: IcpTransferError })],
+                    response,
+                )[0] as any;
+            } catch (_) {
+                // A refusal this page doesn't know yet: it comes without its name.
+                return IDL.decode(
+                    [IDL.Variant({ Ok: IDL.Nat64, Err: IDL.Unknown })],
+                    response,
+                )[0] as any;
+            }
         },
 
         account_balance: async (

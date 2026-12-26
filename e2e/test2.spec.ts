@@ -1,6 +1,6 @@
 import { test, expect, Page, Dialog } from "@playwright/test";
 import { resolve } from "node:path";
-import { exec } from "./command";
+import { closeForm, confirmForm, exec } from "./command";
 
 test.describe.configure({ mode: "serial" });
 
@@ -142,19 +142,10 @@ test.describe("Regular users flow", () => {
         // Test the wallet functionality
         await page.getByTestId("toggle-user-section").click();
 
-        // A box the test doesn't answer blocks the page until the test times out. Close it and
-        // keep its text, so the test can show it. A failed transfer is reported in a message of
-        // the app, which is read further down.
+        // The forms need no box of the browser. One that shows up anyway would block the page
+        // until the test times out: close it and keep its text, so the test can show it.
         const unexpectedDialogs: string[] = [];
         const closeUnexpectedDialog = async (dialog: Dialog) => {
-            const expected = [
-                "Enter credit amount",
-                "Enter the recipient principal or ICP account address",
-                "Enter the amount (fee: 0.00010000 ICP)",
-                "You are transferring",
-            ];
-            if (expected.some((text) => dialog.message().includes(text)))
-                return;
             console.log("Unexpected dialog:", dialog.message());
             unexpectedDialogs.push(dialog.message());
             await dialog.dismiss();
@@ -163,52 +154,65 @@ test.describe("Regular users flow", () => {
 
         // Let's mint cycles
         await expect(page.getByTestId("credits-balance")).toHaveText("976");
-        page.on("dialog", async (dialog) => {
-            if (dialog.message().includes("Enter credit amount")) {
-                await dialog.accept("2");
-            }
-        });
-        await page.getByRole("button", { name: "MINT" }).click();
+        await page.getByTestId("mint-credits-button").click();
+        await page.getByTestId("form-credits-2000").click();
+        await page.getByTestId("form-continue").click();
+        await expect(page.getByTestId("form-check-amount")).toHaveText(
+            "2,000 credits",
+        );
+        await page.getByTestId("form-confirm").click();
+        await expect(page.getByTestId("form-headline")).toHaveText(
+            "2,000 credits added",
+            { timeout: 30000 },
+        );
+        await closeForm(page);
         await expect(page.getByTestId("credits-balance")).toHaveText("2,976");
 
-        // Let's transfer some ICP
+        // Let's transfer some ICP to a principal
         const icpBalance = parseFloat(
             await page.getByTestId("icp-balance").textContent(),
         );
-
-        const transferExecuted = new Promise((resolve, _reject) => {
-            page.on("dialog", async (dialog) => {
-                if (
-                    dialog
-                        .message()
-                        .includes(
-                            "Enter the recipient principal or ICP account address",
-                        )
-                ) {
-                    await dialog.accept("bpqth-gaaaa-aaaaj-qntfq-cai");
-                }
-                if (
-                    dialog
-                        .message()
-                        .includes("Enter the amount (fee: 0.00010000 ICP)")
-                ) {
-                    const transferAmount = (icpBalance / 2).toString();
-                    await dialog.accept(transferAmount);
-                }
-                if (dialog.message().includes("You are transferring")) {
-                    await dialog.accept();
-                    await page.waitForLoadState("networkidle");
-                    await page.waitForTimeout(3000);
-                    resolve(null);
-                }
-            });
-        });
-
+        const transferAmount = (icpBalance / 4).toFixed(4);
         await page.getByTestId("icp-transfer-button").click();
+        await page
+            .getByTestId("form-recipient")
+            .fill("bpqth-gaaaa-aaaaj-qntfq-cai");
+        await page.getByTestId("form-amount").fill(transferAmount);
+        await confirmForm(page, `${Number(transferAmount)} ICP sent`);
+        await closeForm(page);
 
-        await transferExecuted;
+        // And to an account address. The ledger gets this transfer, but its first answer is
+        // dropped on the way back, so the form can't know. Trying again must not pay twice.
+        await page.evaluate(() => {
+            const api = (window as any).api;
+            const transfer = api.icp_transfer.bind(api);
+            let dropped = false;
+            api.icp_transfer = async (...args: any[]) => {
+                const answer = await transfer(...args);
+                if (dropped) return answer;
+                dropped = true;
+                throw new Error("the answer got lost");
+            };
+        });
+        await page.getByTestId("icp-transfer-button").click();
+        await page
+            .getByTestId("form-recipient")
+            .fill(
+                "2e670a6cf5ec1a1387dc8e02da3279f8e9221c2191b6f7532f449bb439538f20",
+            );
+        await page.getByTestId("form-amount").fill(transferAmount);
+        await confirmForm(page, "No answer");
+        // A result ignores taps in its first moment.
+        await page.waitForTimeout(600);
+        await page.getByTestId("form-retry").click();
+        await expect(page.getByTestId("form-headline")).toHaveText(
+            `${Number(transferAmount)} ICP sent`,
+            { timeout: 30000 },
+        );
+        await closeForm(page);
 
-        // The wallet loads the balance again after the transfer, so keep looking for a moment.
+        // Each of the two transfers left the wallet once, with its fee. The wallet loads the
+        // balance again after a transfer, so keep looking for a moment.
         await expect(async () => {
             const messages = await page
                 .getByTestId("notice-text")
@@ -219,7 +223,10 @@ test.describe("Regular users flow", () => {
                     .getByTestId("icp-balance")
                     .textContent({ timeout: 2000 }),
             );
-            expect(newBalance).toBeLessThan(icpBalance);
+            expect(newBalance).toBeCloseTo(
+                icpBalance - 2 * (Number(transferAmount) + 0.0001),
+                6,
+            );
         }).toPass({ timeout: 10000 });
         page.off("dialog", closeUnexpectedDialog);
     });

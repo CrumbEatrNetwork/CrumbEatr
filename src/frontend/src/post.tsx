@@ -24,7 +24,6 @@ import {
     ReportBanner,
     tokens,
     currentRealm,
-    parseNumber,
     noiseControlBanner,
     getRealmsData,
     expandUser,
@@ -50,7 +49,8 @@ import {
 import { ProposalView } from "./proposals";
 import { Post, PostId, UserId } from "./types";
 import { MAINNET_MODE } from "./env";
-import { showError, showImportant } from "./notice";
+import { showError } from "./notice";
+import { sendTip } from "./forms";
 
 // The text of a post, or of one of its earlier versions.
 const bodyOf = (post: Post, version?: number) => {
@@ -716,33 +716,11 @@ const PostInfo = ({
                             title="Tip"
                             classNameArg="max_width_col"
                             onClick={async () => {
-                                const amount =
-                                    parseNumber(
-                                        prompt(
-                                            `Tip @${post.userObject.name} with ${token_symbol}:`,
-                                        ) || "",
-                                        token_decimals,
-                                    ) || NaN;
-                                if (isNaN(amount)) return;
-                                if (
-                                    !confirm(
-                                        `Transfer ${tokens(
-                                            amount,
-                                            token_decimals,
-                                        )} ${token_symbol} to @${
-                                            post.userObject.name
-                                        } as a tip?`,
-                                    )
-                                )
-                                    return;
-                                let response = await window.api.call<any>(
-                                    "tip",
-                                    post.id,
-                                    amount,
-                                );
-                                if ("Err" in response) {
-                                    await showImportant(response.Err);
-                                } else await callback();
+                                const sent = await sendTip({
+                                    id: post.id,
+                                    author: post.userObject.name,
+                                });
+                                if (sent) await callback();
                             }}
                             label={<Coin />}
                         />
