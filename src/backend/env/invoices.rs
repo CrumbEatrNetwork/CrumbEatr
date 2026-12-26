@@ -361,8 +361,32 @@ pub fn principal_to_subaccount(principal_id: &Principal) -> Subaccount {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
+
+    /// Stores a payment that wasn't converted to credits yet, like `outstanding` does after it
+    /// found the ICP on the ledger.
+    pub fn store_payment(
+        invoices: &mut Invoices,
+        principal: Principal,
+        credits: u64,
+        base_e8s: u64,
+        paid_e8s: u64,
+    ) {
+        invoices.invoices.insert(
+            principal,
+            Invoice {
+                e8s: base_e8s + base_e8s / 5,
+                base_e8s,
+                paid_e8s,
+                paid: true,
+                time: 0,
+                sub_account: DEFAULT_SUBACCOUNT,
+                account: AccountIdentifier::new(&principal, &DEFAULT_SUBACCOUNT),
+                credits,
+            },
+        );
+    }
 
     #[test]
     fn test_only_paid_invoices_are_kept() {

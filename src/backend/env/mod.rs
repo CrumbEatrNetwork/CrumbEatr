@@ -7071,3 +7071,6 @@ pub(crate) mod tests {
         })
     }
 }
+
+#[cfg(test)]
+mod credit_rules;
