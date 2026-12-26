@@ -114,10 +114,17 @@ export const Form = ({
             }
         }
 
-        if (
-            (value.match(/!\[.*?\]\(\/blob\/.*?\)/g) || []).length !=
-            blobIds.length
-        ) {
+        // Every picture in the text has to be attached. The same one can stand there twice.
+        const pictures = /!\[.*?\]\(\/blob\/(.*?)\)/g;
+        let unattached = false;
+        for (
+            let found = pictures.exec(value);
+            found;
+            found = pictures.exec(value)
+        )
+            if (!Object.prototype.hasOwnProperty.call(tmpUrls, found[1]))
+                unattached = true;
+        if (unattached) {
             showNote(
                 "You're referencing pictures that are not attached anymore. Please re-upload.",
             );
@@ -188,20 +195,23 @@ export const Form = ({
             let file = files[i];
             let content = await loadFile(file);
             let image = await loadImage(content);
-            if (iOS() && image.height * image.width > MAX_IMG_SIZE) {
-                showNote("Image resolution should be under 16 megapixels.");
-                return;
-            }
+            // An iPhone can't draw more than 16 megapixels, and its photos can have more. Such a
+            // photo is never drawn larger than that.
+            const pixels = image.height * image.width;
+            const largest =
+                iOS() && pixels > MAX_IMG_SIZE
+                    ? Math.floor(100 * Math.sqrt(MAX_IMG_SIZE / pixels))
+                    : 100;
             let resized_content = content,
                 low = 0,
-                high = 100;
+                high = largest;
             if (content.byteLength > max_blob_size_bytes)
                 while (true) {
                     const scale = (low + high) / 2;
                     resized_content = await resize(content, scale / 100);
                     const ratio =
                         resized_content.byteLength / max_blob_size_bytes;
-                    if (ratio < 1 && (0.92 < ratio || low > 99)) {
+                    if (ratio < 1 && (0.92 < ratio || high - low < 1)) {
                         break;
                     } else if (ratio > 1) {
                         content = resized_content;
@@ -737,9 +747,12 @@ const loadImage = (blob: ArrayBuffer): Promise<HTMLImageElement> => {
 };
 
 const canvasToBlob = (canvas: HTMLCanvasElement): Promise<ArrayBuffer> =>
-    new Promise((resolve) =>
+    new Promise((resolve, reject) =>
         canvas.toBlob(
-            (blob) => blob && blob.arrayBuffer().then(resolve),
+            (blob) =>
+                blob
+                    ? blob.arrayBuffer().then(resolve, reject)
+                    : reject(new Error("the picture couldn't be written")),
             "image/jpeg",
             0.5,
         ),
@@ -800,7 +813,9 @@ const suggestTokens = (
     for (i = cursor; i >= 0 && value[i].match(/(\p{L}|-|\d)/gu); i--) {
         currentTag = value[i] + currentTag;
     }
-    if (value[i] == trigger) {
+    // As on the finished post, a sign in the middle of a word or of a web address starts nothing.
+    const wordStart = i <= 0 || /\s|\(/.test(value[i - 1]);
+    if (value[i] == trigger && wordStart) {
         const result = tokens
             .filter((tag) => tag.length >= currentTag.length)
             .filter((tag) =>

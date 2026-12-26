@@ -7,12 +7,14 @@ import {
     noiseControlBanner,
     HeadBar,
     Loading,
+    LoadFailed,
     realmColors,
     RealmSpan,
     setTitle,
     ToggleButton,
     UserLink,
     userList,
+    switchCall,
 } from "./common";
 import { Content } from "./content";
 import { Close } from "./icons";
@@ -20,17 +22,47 @@ import { getTheme, parseTheme, setRealmUI } from "./theme";
 import { Realm, Theme, UserFilter, UserId } from "./types";
 import { showError, showNote } from "./notice";
 
+// Writes a list of people as names. Whoever this page has no name for is written as a number,
+// "#123", so that nobody disappears from the list.
+const writePeople = (ids: UserId[], names: { [id: UserId]: string }) =>
+    ids.map((id) => names[id] || `#${id}`).join(", ");
+
+// Reads a list of people. A number is only taken for somebody who is in the stored list or has a
+// name here. What can't be read is returned as well: it has to be solved before anything is saved.
+const readPeople = (
+    input: string,
+    names: { [id: UserId]: string },
+    stored: UserId[],
+) => {
+    const byName = new Map<string, UserId>();
+    Object.keys(names).forEach((id) =>
+        byName.set(names[parseInt(id)].toLowerCase(), parseInt(id)),
+    );
+    const ids: UserId[] = [];
+    const unknown: string[] = [];
+    input.split(",").forEach((entry) => {
+        const word = entry.replace("@", "").trim();
+        if (!word) return;
+        let id = byName.get(word.toLowerCase());
+        if (id == undefined && /^#\d+$/.test(word)) {
+            const number = parseInt(word.slice(1));
+            if (number in names || stored.includes(number)) id = number;
+        }
+        if (id == undefined) unknown.push(word);
+        else if (!ids.includes(id)) ids.push(id);
+    });
+    return { ids, unknown };
+};
+
+// The names this page knows. The member's own name is always among them, also right after joining,
+// when the list of all names wasn't read again yet.
+const knownNames = (): { [id: UserId]: string } => ({
+    ...window.backendCache.users,
+    [window.user.id]: window.user.name,
+});
+
 export const RealmForm = ({ existingName }: { existingName?: string }) => {
     const editing = !!existingName;
-    const users = window.backendCache.users;
-    const name2Id = Object.keys(users).reduce(
-        (acc, idStr) => {
-            let id = parseInt(idStr);
-            acc[users[id].toLowerCase()] = id;
-            return acc;
-        },
-        {} as { [name: string]: UserId },
-    );
     const userId = window.user.id;
 
     const [theme, setTheme] = React.useState<Theme>();
@@ -60,22 +92,78 @@ export const RealmForm = ({ existingName }: { existingName?: string }) => {
         adult_content: false,
     });
     const [controllersString, setControllersString] = React.useState(
-        users[userId],
+        writePeople([userId], knownNames()),
     );
     const [whitelistString, setWhitelistString] = React.useState("");
+    // The people of the realm as it is stored, and the entries of both lists that couldn't be read.
+    const [stored, setStored] = React.useState<UserId[]>([]);
+    const [unknownControllers, setUnknownControllers] = React.useState<
+        string[]
+    >([]);
+    const [unknownWhitelist, setUnknownWhitelist] = React.useState<string[]>(
+        [],
+    );
+    const [loadFailed, setLoadFailed] = React.useState(false);
 
     const loadRealm = async () => {
         let result =
             (await window.api.query<Realm[]>("realms", [existingName])) || [];
         const realm: Realm = result[0];
+        // Without the stored realm the form would show an empty one, and SAVE would store that.
+        setLoadFailed(!realm);
+        if (!realm) return;
+        const people = [...realm.controllers, ...realm.whitelist];
+        // Somebody new: the names are read once more.
+        if (people.some((id) => !(id in knownNames())))
+            await window.reloadCache();
+        const names = knownNames();
         if (existingName) setName(existingName);
         setRealm(realm);
         setTheme(parseTheme(realm.theme));
-        setWhitelistString(realm.whitelist.map((id) => users[id]).join(", "));
-        setControllersString(
-            realm.controllers.map((id) => users[id]).join(", "),
-        );
+        setStored(people);
+        setWhitelistString(writePeople(realm.whitelist, names));
+        setControllersString(writePeople(realm.controllers, names));
+        setUnknownControllers([]);
+        setUnknownWhitelist([]);
     };
+    // Reads both lists again, with the names as they are now.
+    const readLists = (controllersInput: string, whitelistInput: string) => {
+        const names = knownNames();
+        const controllers = readPeople(controllersInput, names, stored);
+        const whitelist = readPeople(whitelistInput, names, stored);
+        setControllersString(controllersInput);
+        setWhitelistString(whitelistInput);
+        setUnknownControllers(controllers.unknown);
+        setUnknownWhitelist(whitelist.unknown);
+        setRealm((realm) => ({
+            ...realm,
+            controllers: controllers.ids,
+            whitelist: whitelist.ids,
+        }));
+    };
+    // What stands in the two fields right now, for a read that comes back later.
+    const lists = React.useRef({ controllersString, whitelistString });
+    lists.current = { controllersString, whitelistString };
+    const notFound = (unknown: string[]) =>
+        unknown.length > 0 && (
+            <div className="top_half_spaced" data-testid="not-found">
+                Not found: <b>{unknown.join(", ")}</b>. The realm can't be saved
+                before this is corrected.{" "}
+                <a
+                    href="#"
+                    onClick={async (event) => {
+                        event.preventDefault();
+                        await window.reloadCache();
+                        readLists(
+                            lists.current.controllersString,
+                            lists.current.whitelistString,
+                        );
+                    }}
+                >
+                    CHECK AGAIN
+                </a>
+            </div>
+        );
     React.useEffect(() => {
         if (editing) loadRealm();
     }, []);
@@ -90,7 +178,14 @@ export const RealmForm = ({ existingName }: { existingName?: string }) => {
         adult_content,
     } = realm;
 
-    const valid = name && description && controllers.length > 0;
+    const valid =
+        name &&
+        description &&
+        controllers.length > 0 &&
+        unknownControllers.length == 0 &&
+        unknownWhitelist.length == 0;
+    if (loadFailed)
+        return <LoadFailed what="this realm's settings" retry={loadRealm} />;
     return (
         <div className="spaced">
             <h2 className="vcentered">
@@ -256,25 +351,12 @@ export const RealmForm = ({ existingName }: { existingName?: string }) => {
                     <input
                         type="text"
                         value={controllersString}
-                        onChange={(event) => {
-                            const input = event.target.value;
-                            const ids = input
-                                .split(",")
-                                .map(
-                                    (id) =>
-                                        name2Id[
-                                            id
-                                                .replace("@", "")
-                                                .trim()
-                                                .toLowerCase()
-                                        ],
-                                )
-                                .filter((n) => !isNaN(n));
-                            setControllersString(input);
-                            realm.controllers = ids;
-                            setRealm({ ...realm });
-                        }}
+                        data-testid="realm-controllers"
+                        onChange={(event) =>
+                            readLists(event.target.value, whitelistString)
+                        }
                     />
+                    {notFound(unknownControllers)}
                     {controllers.length > 0 && (
                         <div className="column_container bottom_spaced">
                             <div className="bottom_half_spaced">
@@ -292,25 +374,12 @@ export const RealmForm = ({ existingName }: { existingName?: string }) => {
                     <input
                         type="text"
                         value={whitelistString}
-                        onChange={(event) => {
-                            const input = event.target.value;
-                            const whitelist = input
-                                .split(",")
-                                .map(
-                                    (id) =>
-                                        name2Id[
-                                            id
-                                                .replace("@", "")
-                                                .trim()
-                                                .toLowerCase()
-                                        ],
-                                )
-                                .filter((n) => !isNaN(n));
-                            setWhitelistString(input);
-                            realm.whitelist = whitelist;
-                            setRealm({ ...realm });
-                        }}
+                        data-testid="realm-whitelist"
+                        onChange={(event) =>
+                            readLists(controllersString, event.target.value)
+                        }
                     />
+                    {notFound(unknownWhitelist)}
                     {whitelist.length > 0 && (
                         <div className="column_container bottom_spaced">
                             <div className="bottom_half_spaced">
@@ -512,6 +581,14 @@ export const RealmForm = ({ existingName }: { existingName?: string }) => {
                 <ButtonWithLoading
                     classNameArg={`top_spaced ${valid ? "active" : "inactive"}`}
                     onClick={async () => {
+                        const unknown = [
+                            ...unknownControllers,
+                            ...unknownWhitelist,
+                        ];
+                        if (unknown.length > 0)
+                            showNote(
+                                `Not found: ${unknown.join(", ")}. Please correct the lists of people first.`,
+                            );
                         if (!valid) return;
                         realm.theme = JSON.stringify(theme) || "";
                         const response = await window.api.call<any>(
@@ -648,9 +725,7 @@ export const RealmHeader = ({ name }: { name: string }) => {
                                     user.filters.realms.includes(name)
                                 }
                                 toggler={() =>
-                                    window.api
-                                        .call("toggle_filter", "realm", name)
-                                        .then(window.reloadUser)
+                                    switchCall("toggle_filter", "realm", name)
                                 }
                             />
                             {!user.realms.includes(name) && (

@@ -1,6 +1,4 @@
 import * as React from "react";
-// @ts-ignore
-import DiffMatchPatch from "diff-match-patch";
 import {
     CarretDown,
     Clipboard,
@@ -61,6 +59,17 @@ export const failed = (result: any): boolean => {
     if (result && !("Err" in result)) return false;
     showError(result?.Err || "The result is missing");
     return true;
+};
+
+// One tap on a switch (follow, mute, block, bookmark): the call, the message if it was refused, and
+// the account read again. Says whether the switch was turned. The account is read after a refusal
+// too: a call without an answer could still have been carried out.
+export const switchCall = async (method: string, ...args: unknown[]) => {
+    const result: any = await window.api.call<any>(method, ...args);
+    const error = result?.Err;
+    if (error != undefined) showError(error);
+    await window.reloadUser();
+    return error == undefined;
 };
 
 // Returns the URLs of all images in the markdown text that are not stored by us. This has to be
@@ -232,6 +241,27 @@ export class ErrorBoundary extends React.Component<
 export const DisplayFailed = () => (
     <div className="text_centered vertically_spaced">
         This page couldn't be displayed. Please reload it.
+    </div>
+);
+
+// Stands in place of a page whose data didn't arrive.
+export const LoadFailed = ({
+    what,
+    retry,
+}: {
+    what?: string;
+    retry: () => Promise<any>;
+}) => (
+    <div className="text_centered vertically_spaced" data-testid="load-failed">
+        <div className="bottom_half_spaced">
+            Couldn't load{what ? ` ${what}` : ""}.
+        </div>
+        <ButtonWithLoading
+            classNameArg="active"
+            label="TRY AGAIN"
+            testId="load-failed-retry"
+            onClick={retry}
+        />
     </div>
 );
 
@@ -506,12 +536,15 @@ export const ToggleButton = ({
             onClick={(e) => {
                 e.preventDefault();
                 setTapped({ on: !on, stored });
-                const done = () => {
+                const done = (turned?: any) => {
                     underway.current -= 1;
+                    // A refusal: what is stored counts again, unless another tap is on its way.
+                    if (turned === false && underway.current == 0)
+                        setTapped(null);
                     redraw((count) => count + 1);
                 };
                 underway.current += 1;
-                Promise.resolve(toggler()).then(done, done);
+                Promise.resolve(toggler()).then(done, () => done(false));
             }}
             data-testid={testId}
         >
@@ -833,13 +866,7 @@ export const BurgerButton = ({
     );
 };
 
-const dmp = new DiffMatchPatch();
-
-export const getPatch = (A: string, B: string) =>
-    dmp.patch_toText(dmp.patch_make(A, B));
-
-export const applyPatch = (text: string, patch: string) =>
-    dmp.patch_apply(dmp.patch_fromText(patch), text);
+export { getPatch, applyPatch } from "./patch";
 
 export const reactionCosts = () =>
     window.backendCache.config.reactions.reduce(

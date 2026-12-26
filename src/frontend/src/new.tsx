@@ -10,6 +10,8 @@ import {
 } from "./common";
 import { Extension, Post, PostId } from "./types";
 import { filesToUrls, postMade } from "./post";
+import { wellFormed } from "./patch";
+import { showError } from "./notice";
 
 export const PostSubmissionForm = ({
     id,
@@ -45,7 +47,17 @@ export const PostSubmissionForm = ({
         text = text.trim();
         const optionalRealm = realm ? [realm] : [];
         if (post?.id != undefined) {
-            const patch = getPatch(text, post.body);
+            text = wellFormed(text);
+            let patch;
+            try {
+                patch = getPatch(text, post.body);
+            } catch (error) {
+                console.error(error);
+                showError(
+                    "This change couldn't be prepared, so nothing was sent. Please try again.",
+                );
+                return false;
+            }
             let response: any = await window.api.edit_post(
                 post.id,
                 text,

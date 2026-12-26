@@ -100,7 +100,7 @@ export const Header = ({
                 <div className="banner vertically_spaced">
                     This is the staging version of{" "}
                     <a
-                        href={`https://${window.backendCache.config.domains[0]}`}
+                        href={`https://${window.backendCache.config.domains?.[0]}`}
                     >
                         {window.backendCache.config.name}
                     </a>

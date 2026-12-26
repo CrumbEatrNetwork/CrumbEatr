@@ -29,6 +29,7 @@ import {
     expandUser,
     ArrowDown,
     failed,
+    switchCall,
 } from "./common";
 import {
     reaction2icon,
@@ -706,9 +707,7 @@ const PostInfo = ({
                                 window.user.bookmarks.includes(post.id)
                             }
                             toggler={() =>
-                                window.api
-                                    .call("toggle_bookmark", post.id)
-                                    .then(window.reloadUser)
+                                switchCall("toggle_bookmark", post.id)
                             }
                             testId="bookmark-post"
                         />

@@ -1,9 +1,8 @@
 import * as React from "react";
 import { currentRealm, HeadBar, setTitle } from "./common";
-import { ToggleButton } from "./common";
+import { switchCall, ToggleButton } from "./common";
 import { PostFeed } from "./post_feed";
 import { PostId, UserId } from "./types";
-import { showError } from "./notice";
 
 const userId = (handle: string) => {
     const users = window.backendCache.users;
@@ -93,17 +92,7 @@ const FeedExtender = ({
                         onLabel="UNFOLLOW"
                         currState={() => contains(window.user.feeds, filter)}
                         toggler={() =>
-                            window.api
-                                .call<
-                                    { Ok: boolean } | { Err: string }
-                                >("toggle_following_feed", filter)
-                                .then((result) => {
-                                    if (result && "Err" in result) {
-                                        showError(result.Err);
-                                        return;
-                                    }
-                                    return window.reloadUser();
-                                })
+                            switchCall("toggle_following_feed", filter)
                         }
                     />
                     {filter.length == 1 && (
@@ -115,9 +104,7 @@ const FeedExtender = ({
                                 window.user.filters.tags.includes(filter[0])
                             }
                             toggler={() =>
-                                window.api
-                                    .call("toggle_filter", "tag", filter[0])
-                                    .then(window.reloadUser)
+                                switchCall("toggle_filter", "tag", filter[0])
                             }
                         />
                     )}

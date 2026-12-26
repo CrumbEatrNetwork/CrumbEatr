@@ -19,6 +19,17 @@ export type Backend = {
         arg4?: unknown,
     ) => Promise<T | null>;
 
+    // Like `query`, but tells the two kinds of "nothing" apart: without an answer the result is
+    // null, and an answer comes with its value, which can be null itself.
+    read: <T>(
+        methodName: string,
+        arg0?: unknown,
+        arg1?: unknown,
+        arg2?: unknown,
+        arg3?: unknown,
+        arg4?: unknown,
+    ) => Promise<{ value: T | null } | null>;
+
     query_raw: (
         canisterId: string,
         methodName: string,
@@ -194,6 +205,22 @@ export const ApiGenerator = (
         return JSON.parse(new TextDecoder().decode(response));
     };
 
+    const read = async <T>(
+        methodName: string,
+        arg0?: unknown,
+        arg1?: unknown,
+        arg2?: unknown,
+        arg3?: unknown,
+        arg4?: unknown,
+    ): Promise<{ value: T | null } | null> => {
+        let effParams = getEffParams([arg0, arg1, arg2, arg3, arg4]);
+        const arg = new TextEncoder().encode(JSON.stringify(effParams))
+            .buffer as ArrayBuffer;
+        const response = await query_raw(undefined, methodName, arg);
+        if (!response) return null;
+        return { value: JSON.parse(new TextDecoder().decode(response)) };
+    };
+
     const call_raw = async (
         canisterId = defaultPrincipal,
         methodName: string,
@@ -265,6 +292,7 @@ export const ApiGenerator = (
 
     return {
         query,
+        read,
         query_raw,
         call,
 

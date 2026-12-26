@@ -26,6 +26,7 @@ import {
     tryDecode,
     userChanged,
     NotFound,
+    LoadFailed,
 } from "./common";
 import { Settings } from "./settings";
 import { ApiGenerator } from "./api";
@@ -48,6 +49,20 @@ if (!hash && pathname != "/") {
 }
 
 const REFRESH_RATE_SECS = 10 * 60;
+
+// People can zoom the page with two fingers. An iPhone lets them do that in any case, but it also
+// zooms by itself into a field with small letters as soon as it is tapped, unless the page asks
+// it not to.
+if (
+    /iPad|iPhone|iPod/.test(navigator.platform) ||
+    (navigator.platform == "MacIntel" && navigator.maxTouchPoints > 1)
+)
+    document
+        .querySelector('meta[name="viewport"]')
+        ?.setAttribute(
+            "content",
+            "width=device-width, initial-scale=1.0, maximum-scale=1.0",
+        );
 
 const parseHash = (): string[] => {
     const parts = window.location.hash.replace("#", "").split("/");
@@ -100,6 +115,38 @@ const renderFrame = (content: React.ReactNode) => {
     );
 };
 
+// Nothing can be drawn before the settings are here. And without an answer nobody knows whether
+// this login has an account: "no answer" isn't "no account".
+let accountUnread = false;
+const settingsRead = () =>
+    Array.isArray((window.backendCache?.config as any)?.reactions);
+const startFailed = () =>
+    !settingsRead() || (!!window.principalId && !window.user && accountUnread);
+
+// Asks again for what was missing at the start, by itself and on TRY AGAIN, and draws the page
+// once everything is here.
+let startRetry: any;
+let failedStartShown = false;
+const retryStart = async () => {
+    clearTimeout(startRetry);
+    if (startFailed()) {
+        if (!settingsRead()) await window.reloadCache();
+        if (window.principalId && !window.user) await window.reloadUser();
+        clearTimeout(startRetry);
+    }
+    if (startFailed()) {
+        startRetry = setTimeout(retryStart, 10 * 1000);
+        return;
+    }
+    if (failedStartShown) {
+        window.resetUI();
+        App();
+    }
+};
+window.addEventListener("online", () => {
+    if (failedStartShown) retryStart();
+});
+
 const App = () => {
     window.lastActivity = new Date();
     const api = window.api;
@@ -129,7 +176,17 @@ const App = () => {
         setRealmUI(param.toUpperCase());
     }
 
-    if (handler == "settings") {
+    failedStartShown = startFailed();
+    if (failedStartShown) {
+        content = (
+            <LoadFailed
+                what={settingsRead() ? "your account" : undefined}
+                retry={retryStart}
+            />
+        );
+        clearTimeout(startRetry);
+        startRetry = setTimeout(retryStart, 10 * 1000);
+    } else if (handler == "settings") {
         content = auth(<Settings />);
     } else if (handler == "welcome") {
         subtle = !window.principalId;
@@ -383,7 +440,9 @@ AuthClient.create({
 
     if (api) {
         window.reloadUser = async () => {
-            let data = await api.query<any>("user", []);
+            const answer = await api.read<any>("user", []);
+            accountUnread = !answer && !window.user;
+            let data = answer?.value;
             if (data) {
                 markClosedNotifications(data);
                 window.user = data;

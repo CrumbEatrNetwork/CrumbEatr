@@ -19,6 +19,7 @@ import {
     RealmList,
     noiseControlBanner,
     secondsSince,
+    switchCall,
 } from "./common";
 import { Content } from "./content";
 import { Journal } from "./icons";
@@ -122,12 +123,10 @@ export const Profile = ({ handle }: { handle: string }) => {
                                             )
                                         }
                                         toggler={() =>
-                                            window.api
-                                                .call(
-                                                    "toggle_blacklist",
-                                                    profile.id,
-                                                )
-                                                .then(window.reloadUser)
+                                            switchCall(
+                                                "toggle_blacklist",
+                                                profile.id,
+                                            )
                                         }
                                     />
                                     <ToggleButton
@@ -140,13 +139,11 @@ export const Profile = ({ handle }: { handle: string }) => {
                                             )
                                         }
                                         toggler={() =>
-                                            window.api
-                                                .call(
-                                                    "toggle_filter",
-                                                    "user",
-                                                    profile.id.toString(),
-                                                )
-                                                .then(window.reloadUser)
+                                            switchCall(
+                                                "toggle_filter",
+                                                "user",
+                                                profile.id.toString(),
+                                            )
                                         }
                                     />
                                     <ButtonWithLoading
@@ -666,11 +663,7 @@ const followeeList = (ids: UserId[]) => (
                         onLabel="UNFOLLOW"
                         classNameArg="left_half_spaced right_half_spaced"
                         currState={() => window.user.followees.includes(id)}
-                        toggler={() =>
-                            window.api
-                                .call("toggle_following_user", id)
-                                .then(window.reloadUser)
-                        }
+                        toggler={() => switchCall("toggle_following_user", id)}
                     />
                 )}
             </div>
@@ -688,11 +681,7 @@ export const FollowButton = ({ id }: { id: UserId }) => {
             onLabel="UNFOLLOW"
             classNameArg="left_half_spaced right_half_spaced"
             currState={() => window.user.followees.includes(id)}
-            toggler={() =>
-                window.api
-                    .call("toggle_following_user", id)
-                    .then(window.reloadUser)
-            }
+            toggler={() => switchCall("toggle_following_user", id)}
         />
     );
 };
