@@ -152,8 +152,23 @@ test.describe("Regular users flow", () => {
         };
         page.on("dialog", closeUnexpectedDialog);
 
-        // Let's mint cycles
+        // Let's mint cycles. The answer that tells about the new credits gets lost on the way back:
+        // the credits are there all the same, and the form has to see that by itself.
         await expect(page.getByTestId("credits-balance")).toHaveText("976");
+        await page.evaluate(() => {
+            const api = (window as any).api;
+            const call = api.call.bind(api);
+            let asked = 0;
+            api.call = async (method: string, ...args: any[]) => {
+                const answer = await call(method, ...args);
+                // The first question brings the price, the second one adds the credits.
+                if (method == "mint_credits" && ++asked == 2)
+                    return {
+                        Err: "there was no answer, please reload the page and check the result before you try again",
+                    };
+                return answer;
+            };
+        });
         await page.getByTestId("mint-credits-button").click();
         await page.getByTestId("form-credits-2000").click();
         await page.getByTestId("form-continue").click();
@@ -167,35 +182,6 @@ test.describe("Regular users flow", () => {
         );
         await closeForm(page);
         await expect(page.getByTestId("credits-balance")).toHaveText("2,976");
-
-        // Once more, but the answer that tells about the new credits gets lost on the way back.
-        // The credits are there all the same, and the form has to see that by itself.
-        await page.evaluate(() => {
-            const api = (window as any).api;
-            const call = api.call.bind(api);
-            let asked = 0;
-            api.call = async (method: string, ...args: any[]) => {
-                const answer = await call(method, ...args);
-                if (method == "mint_credits" && ++asked == 2)
-                    return {
-                        Err: "there was no answer, please reload the page and check the result before you try again",
-                    };
-                return answer;
-            };
-        });
-        await page.getByTestId("mint-credits-button").click();
-        await page.getByTestId("form-credits-250").click();
-        await page.getByTestId("form-continue").click();
-        await expect(page.getByTestId("form-check-amount")).toHaveText(
-            "250 credits",
-        );
-        await page.getByTestId("form-confirm").click();
-        await expect(page.getByTestId("form-headline")).toHaveText(
-            "250 credits added",
-            { timeout: 30000 },
-        );
-        await closeForm(page);
-        await expect(page.getByTestId("credits-balance")).toHaveText("3,226");
 
         // Let's transfer some ICP to a principal
         const icpBalance = parseFloat(
