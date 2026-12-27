@@ -19,10 +19,11 @@ body {
 
 /* Named values: the two fonts, and how long things take to move. */
 :root {
-    --font-ui: "Exo 2", ui-sans-serif, -apple-system, "Arial", sans-serif;
+    --font-ui:
+        "Sora", "Exo 2", ui-sans-serif, -apple-system, "Arial", sans-serif;
     --font-text:
-        "Lexend", "Exo 2 Text", ui-sans-serif, -apple-system, "Arial",
-        sans-serif;
+        "Lexend", "Sora Text", "Exo 2 Text", ui-sans-serif, -apple-system,
+        "Arial", sans-serif;
     --press: 0.07s;
     --release: 0.32s;
     --move: 0.24s;
@@ -63,6 +64,26 @@ textarea {
 .selectable .running_text,
 .running_text .selectable,
 .running_text .running_text {
+    font-size: inherit;
+}
+
+/* Usernames are set in the font of the text people write, a step heavier. Inside a text or a
+   heading they take its size. */
+.user_link,
+.user_name {
+    font-family: "Lexend Names", var(--font-text);
+    font-size: 1.1em;
+}
+
+.selectable .user_link,
+.running_text .user_link,
+.notice_text .user_link,
+.form_text .user_link,
+h1 .user_link,
+h2 .user_link,
+h3 .user_link,
+h4 .user_link,
+h1 .user_name {
     font-size: inherit;
 }
 

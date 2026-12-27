@@ -146,6 +146,51 @@ pub fn load() {
     );
 
     add_asset(
+        &["/ui-regular.woff2"],
+        vec![(
+            "Content-Type".to_string(),
+            "application/font-woff2".to_string(),
+        )],
+        include_bytes!("../../dist/frontend/ui-regular.woff2").to_vec(),
+    );
+
+    add_asset(
+        &["/ui-bold.woff2"],
+        vec![(
+            "Content-Type".to_string(),
+            "application/font-woff2".to_string(),
+        )],
+        include_bytes!("../../dist/frontend/ui-bold.woff2").to_vec(),
+    );
+
+    add_asset(
+        &["/ui-regular-ext.woff2"],
+        vec![(
+            "Content-Type".to_string(),
+            "application/font-woff2".to_string(),
+        )],
+        include_bytes!("../../dist/frontend/ui-regular-ext.woff2").to_vec(),
+    );
+
+    add_asset(
+        &["/ui-bold-ext.woff2"],
+        vec![(
+            "Content-Type".to_string(),
+            "application/font-woff2".to_string(),
+        )],
+        include_bytes!("../../dist/frontend/ui-bold-ext.woff2").to_vec(),
+    );
+
+    add_asset(
+        &["/names.woff2"],
+        vec![(
+            "Content-Type".to_string(),
+            "application/font-woff2".to_string(),
+        )],
+        include_bytes!("../../dist/frontend/names.woff2").to_vec(),
+    );
+
+    add_asset(
         &["/text-250.woff2"],
         vec![(
             "Content-Type".to_string(),

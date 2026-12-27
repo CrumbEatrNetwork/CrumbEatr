@@ -538,7 +538,7 @@ const fontsReady = new Promise<void>((done) => {
     if (!document.fonts?.load) return done();
     const load = () =>
         Promise.all(
-            ["Exo 2", "Lexend"].flatMap((name) => [
+            ["Sora", "Lexend", "Lexend Names"].flatMap((name) => [
                 document.fonts.load(`1em "${name}"`),
                 document.fonts.load(`bold 1em "${name}"`),
             ]),

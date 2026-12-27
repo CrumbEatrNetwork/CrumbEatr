@@ -126,6 +126,7 @@ const renderResult = ({
             <span>
                 User{" "}
                 <a
+                    className="user_link"
                     href={`#/user/${id}`}
                 >{`@${window.backendCache.users[id]}`}</a>
                 : {relevant || "no info."}
@@ -149,6 +150,7 @@ const renderResult = ({
             <span>
                 <a href={`#/post/${id}`}>{`Post ${id}`}</a> by&nbsp;
                 <a
+                    className="user_link"
                     href={`#/user/${user_id}`}
                 >{`@${window.backendCache.users[user_id]}`}</a>
                 :&nbsp;

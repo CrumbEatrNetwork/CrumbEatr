@@ -84,7 +84,7 @@ export const Profile = ({ handle }: { handle: string }) => {
     return (
         <>
             <HeadBar
-                title={profile.name}
+                title={<span className="user_name">{profile.name}</span>}
                 button1={
                     <button
                         title={`${profile.name}'s journal`}
@@ -435,6 +435,7 @@ export const UserInfo = ({ profile }: { profile: User }) => {
                         INVITED BY
                         <span>
                             <a
+                                className="user_link"
                                 href={`/#/user/${inviter}`}
                             >{`${window.backendCache.users[inviter]}`}</a>
                         </span>

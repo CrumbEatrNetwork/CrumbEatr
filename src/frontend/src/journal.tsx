@@ -37,8 +37,10 @@ export const Journal = ({ handle }: { handle: string }) => {
             {profile && (
                 <div className="text_centered">
                     <h1>
-                        <UserLink id={profile.id} profile={true} />
-                        's Journal
+                        <span className="user_name">
+                            <UserLink id={profile.id} profile={true} />
+                            's Journal
+                        </span>
                     </h1>
                     {
                         <Content
