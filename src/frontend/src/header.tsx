@@ -4,7 +4,9 @@ import {
     BurgerButton,
     currentRealm,
     IconToggleButton,
+    openPage,
     RealmList,
+    setCloseMenu,
     ToggleButton,
     USER_CHANGED,
     UserLink,
@@ -82,11 +84,40 @@ export const Header = ({
                 : 0,
         );
     };
-    React.useEffect(() => {
+    const closeAll = () => {
         toggleUserSection(false);
         toggleRealms(false);
         toggleLinks(false);
-    }, [route]);
+    };
+    React.useEffect(closeAll, [route]);
+    const menuOpen = showUserSection || showRealms || showLinks;
+    React.useEffect(() => {
+        if (!menuOpen) return;
+        const followLink = (event: MouseEvent) => {
+            const link = (event.target as Element | null)?.closest?.("a");
+            if (
+                !link?.hash ||
+                link.target ||
+                link.origin != location.origin ||
+                link.pathname != location.pathname ||
+                event.defaultPrevented ||
+                event.button != 0 ||
+                event.metaKey ||
+                event.ctrlKey ||
+                event.shiftKey ||
+                event.altKey
+            )
+                return;
+            event.preventDefault();
+            openPage(link.href);
+        };
+        setCloseMenu(closeAll);
+        document.addEventListener("click", followLink);
+        return () => {
+            setCloseMenu(null);
+            document.removeEventListener("click", followLink);
+        };
+    }, [menuOpen]);
     React.useEffect(refreshMessageCounter, [user]);
     React.useEffect(() => {
         window.addEventListener(USER_CHANGED, refreshMessageCounter);
@@ -134,7 +165,7 @@ export const Header = ({
                                         messages > 0 ? "with_count" : undefined
                                     }
                                     pressed={location.href.includes("inbox")}
-                                    onClick={() => (location.href = "#/inbox")}
+                                    onClick={() => openPage("#/inbox")}
                                     icon={
                                         <>
                                             <Bell
@@ -187,7 +218,7 @@ export const Header = ({
                             {user && (
                                 <button
                                     className={"active left_half_spaced"}
-                                    onClick={() => (location.href = "#/new")}
+                                    onClick={() => openPage("#/new")}
                                 >
                                     POST
                                 </button>

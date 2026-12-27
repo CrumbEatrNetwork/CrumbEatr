@@ -306,10 +306,8 @@ const MarkdownContent = ({
     const words = value.split(" ").length;
     const lines = value.split("\n").length;
     let className = classNameArg || "";
-    if (primeMode && lines < 10 && !complexPost) {
-        if (words < 50) className += " x_large_text";
-        else if (words < 100) className += " enlarged_text";
-    }
+    if (primeMode && lines < 10 && !complexPost && words < 50)
+        className += " enlarged_text";
 
     return React.useMemo(() => {
         const images = linksOnly ? [] : externalImages(body).map(normalizeUrl);

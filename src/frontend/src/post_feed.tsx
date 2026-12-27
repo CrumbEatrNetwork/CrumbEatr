@@ -16,6 +16,7 @@ export const PostFeed = ({
     journal,
     refreshRateSecs = 0,
     hasMore,
+    hold,
 }: {
     classNameArg?: string;
     focusedPost?: PostId;
@@ -35,6 +36,9 @@ export const PostFeed = ({
     // Whether more can follow a page with that many posts. Without it, a full page of the usual
     // size means that there can be more.
     hasMore?: (page: number, loaded: number) => boolean;
+    // The first posts wait while this is set, a moment at most: for something above the feed
+    // that would push them down when it arrives.
+    hold?: boolean;
 }) => {
     const [page, setPage] = React.useState(0);
     const [offset, setOffset] = React.useState(0);
@@ -46,6 +50,31 @@ export const PostFeed = ({
     const [refreshBeat, setRefreshBeat] = React.useState(0);
     const lastRefresh = React.useRef(0);
     const root = React.useRef<HTMLDivElement>(null);
+    // Posts that were just read come in one after the other. Only then: a feed that is shown
+    // again on the way back is there at once.
+    const [arriving, setArriving] = React.useState(false);
+    const arrived = React.useRef<any>(null);
+    React.useEffect(() => () => clearTimeout(arrived.current), []);
+    const arrive = () => {
+        setArriving(true);
+        clearTimeout(arrived.current);
+        arrived.current = setTimeout(() => setArriving(false), 700);
+    };
+    const [held, setHeld] = React.useState(!!hold);
+    const holding = React.useRef(!!hold);
+    const release = () => {
+        if (!holding.current) return;
+        holding.current = false;
+        setHeld(false);
+        arrive();
+    };
+    React.useEffect(() => {
+        if (!hold) release();
+    }, [hold]);
+    React.useEffect(() => {
+        const timer = setTimeout(release, 1500);
+        return () => clearTimeout(timer);
+    }, []);
 
     React.useEffect(() => {
         if (!refreshRateSecs) return;
@@ -81,6 +110,7 @@ export const PostFeed = ({
         }
         let nextPosts = loadedPost.map(expandUser);
         setPosts(page == 0 ? nextPosts : posts.concat(nextPosts));
+        if (page == 0 && !background) arrive();
         if (page == 0 && nextPosts.length > 0) setOffset(nextPosts[0].id);
         // A full page means there can be more.
         setPageVlipperVisibility(
@@ -135,13 +165,22 @@ export const PostFeed = ({
         <GridFeed posts={posts} itemRenderer={itemRenderer} />
     );
 
+    const waiting = loading || (held && page == 0);
     return (
-        <div className={classNameArg} ref={root}>
+        <div
+            className={`${classNameArg || ""} ${arriving ? "arriving" : ""}`}
+            ref={root}
+        >
             {title && title}
-            {(!loading || page > 0) &&
+            {(!waiting || page > 0) &&
                 (useGrid ? renderGrid() : renderColumns())}
-            {loading && <Loading />}
-            {failed && !loading && (
+            {waiting &&
+                (page == 0 && !thread ? (
+                    <FeedPlaceholder columns={useGrid ? 2 : 1} />
+                ) : (
+                    <Loading />
+                ))}
+            {failed && !waiting && (
                 <div className="text_centered vertically_spaced">
                     <div className="bottom_half_spaced">Couldn't load.</div>
                     <button className="active" onClick={() => loadPage(page)}>
@@ -149,7 +188,7 @@ export const PostFeed = ({
                     </button>
                 </div>
             )}
-            {!failed && !loading && !thread && posts.length == 0 && (
+            {!failed && !waiting && !thread && posts.length == 0 && (
                 <div
                     className="text_centered vertically_spaced"
                     style={{ opacity: 0.65 }}
@@ -157,7 +196,7 @@ export const PostFeed = ({
                     No crumbs here yet.
                 </div>
             )}
-            {displayPageFlipper && !loading && !failed && posts.length > 0 && (
+            {displayPageFlipper && !waiting && !failed && posts.length > 0 && (
                 <div style={{ display: "flex", justifyContent: "center" }}>
                     <button
                         className="pageFlipper"
@@ -174,6 +213,54 @@ export const PostFeed = ({
         </div>
     );
 };
+
+// The shape of a feed while its first posts are on their way.
+const PlaceholderPost = () => (
+    <div className="placeholder_post">
+        <div className="placeholder_head">
+            <span className="placeholder_block placeholder_avatar" />
+            <span
+                className="placeholder_block placeholder_line"
+                style={{ width: "35%", marginTop: 0 }}
+            />
+        </div>
+        <span
+            className="placeholder_block placeholder_line"
+            style={{ width: "92%" }}
+        />
+        <span
+            className="placeholder_block placeholder_line"
+            style={{ width: "70%" }}
+        />
+    </div>
+);
+
+const FeedPlaceholder = ({ columns }: { columns: number }) => (
+    <div
+        className={columns > 1 ? "row_container" : undefined}
+        data-testid="feed-placeholder"
+        role="status"
+        aria-label="Loading"
+    >
+        {Array.from({ length: columns }, (_, column) => (
+            <div
+                key={column}
+                className={columns > 1 ? "grid_column" : undefined}
+                style={
+                    columns > 1
+                        ? column == 0
+                            ? { marginRight: "auto" }
+                            : { marginLeft: "auto" }
+                        : undefined
+                }
+            >
+                <PlaceholderPost />
+                <PlaceholderPost />
+                {columns == 1 && <PlaceholderPost />}
+            </div>
+        ))}
+    </div>
+);
 
 const GridFeed = ({
     posts,

@@ -351,6 +351,27 @@ export const realmColors = (name: string, col?: string) => {
     return { background: effCol, color, fill: color };
 };
 
+// Closes the menu that is open in the header, if there is one.
+let closeMenu: (() => void) | null = null;
+export const setCloseMenu = (close: (() => void) | null) => {
+    closeMenu = close;
+};
+
+// Phones take a picture of a page when it is left and show it on the way back. So an open menu is
+// closed first, and the next page comes once the page without the menu was drawn.
+export const openPage = (href: string) => {
+    if (!closeMenu) {
+        location.href = href;
+        return;
+    }
+    closeMenu();
+    requestAnimationFrame(() =>
+        requestAnimationFrame(() =>
+            setTimeout(() => (location.href = href), 20),
+        ),
+    );
+};
+
 export const RealmSpan = ({
     col,
     name,
@@ -367,7 +388,7 @@ export const RealmSpan = ({
     return (
         <span
             className={`realm_span ${classNameArg}`}
-            onClick={() => (location.href = `/#/realm/${name}`)}
+            onClick={() => openPage(`/#/realm/${name}`)}
             style={{ background, color, whiteSpace: "nowrap", ...styleArg }}
         >
             {name}
@@ -484,7 +505,17 @@ export const ButtonWithLoading = ({
                 }
             }}
         >
-            {loading ? <Loading spaced={false} /> : label}
+            {loading ? (
+                // The wording keeps its place, so that a working button keeps its size.
+                <span className="button_working">
+                    <span className="button_wording" aria-hidden="true">
+                        {label}
+                    </span>
+                    <Loading spaced={false} />
+                </span>
+            ) : (
+                label
+            )}
         </button>
     );
 };
@@ -675,37 +706,32 @@ export const TokenBalance = ({
     return `${tokens(Number(balance), decimals)} ${symbol}`;
 };
 
+// The waiting sign. It moves by itself (see the stylesheet), nothing is drawn again for it.
 export const Loading = ({
     classNameArg,
     spaced = true,
 }: {
     classNameArg?: string;
     spaced?: boolean;
-}) => {
-    const [dot, setDot] = React.useState(0);
-    const md = <span> ■ </span>;
-    React.useEffect(() => {
-        setTimeout(() => setDot(dot + 1), 200);
-    }, [dot]);
-    return (
-        <div
-            className={`${classNameArg} ${
-                spaced ? "vertically_spaced" : ""
-            } accent small_text no_wrap text_centered left_spaced right_spaced`}
-            data-testid="loading-spinner"
-        >
-            {[md, md, md].map((v, i) =>
-                i == dot % 3 ? (
-                    <span key={i} style={{ opacity: 0.5 }}>
-                        {v}
-                    </span>
-                ) : (
-                    v
-                ),
-            )}
-        </div>
-    );
-};
+}) => (
+    <div
+        className={`${classNameArg || ""} ${
+            spaced ? "vertically_spaced" : ""
+        } loading_sign no_wrap text_centered left_spaced right_spaced`}
+        data-testid="loading-spinner"
+        role="status"
+        aria-label="Loading"
+    >
+        <span className="crumbs">
+            <i />
+            <i />
+            <i />
+            <i />
+            <i />
+            <b />
+        </span>
+    </div>
+);
 
 export const loadPosts = async (ids: PostId[]) =>
     ((await window.api.query<Post[]>("posts", ids)) || []).map(expandUser);

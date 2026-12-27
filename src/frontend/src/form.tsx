@@ -329,7 +329,8 @@ export const Form = ({
         }, 1000);
     }, [value, poll]);
     React.useEffect(() => {
-        if (urls) setTmpUrls(urls);
+        // A copy: new pictures are added to it, and `urls` has to keep telling the old ones apart.
+        if (urls) setTmpUrls({ ...urls });
     }, [urls]);
     React.useEffect(() => setRealm(realmArg), [realmArg]);
     React.useEffect(() => {

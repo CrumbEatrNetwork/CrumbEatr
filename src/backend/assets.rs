@@ -145,6 +145,42 @@ pub fn load() {
         include_bytes!("../../dist/frontend/font-bold.woff2").to_vec(),
     );
 
+    add_asset(
+        &["/text-200.woff2"],
+        vec![(
+            "Content-Type".to_string(),
+            "application/font-woff2".to_string(),
+        )],
+        include_bytes!("../../dist/frontend/text-200.woff2").to_vec(),
+    );
+
+    add_asset(
+        &["/text-500.woff2"],
+        vec![(
+            "Content-Type".to_string(),
+            "application/font-woff2".to_string(),
+        )],
+        include_bytes!("../../dist/frontend/text-500.woff2").to_vec(),
+    );
+
+    add_asset(
+        &["/text-200-ext.woff2"],
+        vec![(
+            "Content-Type".to_string(),
+            "application/font-woff2".to_string(),
+        )],
+        include_bytes!("../../dist/frontend/text-200-ext.woff2").to_vec(),
+    );
+
+    add_asset(
+        &["/text-500-ext.woff2"],
+        vec![(
+            "Content-Type".to_string(),
+            "application/font-woff2".to_string(),
+        )],
+        include_bytes!("../../dist/frontend/text-500-ext.woff2").to_vec(),
+    );
+
     let domains = Vec::from(CONFIG.domains);
     // Every website listed here can get the same identities as our frontend. So the staging
     // frontend must never be in the list of a production build.

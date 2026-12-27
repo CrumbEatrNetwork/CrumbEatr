@@ -85,6 +85,131 @@ const removeFrame = (frame: Element) => {
     if (root) setTimeout(() => root.unmount(), 0);
 };
 
+// Pages slide. A new page comes in from the right. On the way back the page on top slides away to
+// the right, and the earlier page is there again beneath it.
+// Not at the very start, not for people who asked their device for less motion, and only in
+// browsers that can cut off what sticks out to the side for a moment.
+// And not when the phone itself slid the page. A finger that starts at the edge of the screen and
+// then goes sideways, or that the phone takes away from the page, is the phone's own way back or
+// forward; a tap at the edge (the BACK arrow is there) is not.
+const canClip =
+    typeof CSS != "undefined" && CSS.supports?.("overflow-x", "clip") == true;
+const lessMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)");
+const EDGE = 30;
+// How long a finger that the phone took away stands for the phone's own swipe: a slow one can
+// take seconds. The next page change uses it up.
+const TAKEN_MS = 10000;
+let edgeTouch: { x: number; y: number; at: number } | null = null;
+let swiped = 0;
+let taken = 0;
+document.addEventListener(
+    "touchstart",
+    (event) => {
+        const touch = event.touches[0];
+        edgeTouch =
+            event.touches.length == 1 &&
+            (touch.clientX < EDGE || touch.clientX > window.innerWidth - EDGE)
+                ? { x: touch.clientX, y: touch.clientY, at: Date.now() }
+                : null;
+    },
+    { passive: true },
+);
+document.addEventListener(
+    "touchmove",
+    (event) => {
+        const touch = event.touches[0];
+        if (!edgeTouch || !touch) return;
+        const sideways = Math.abs(touch.clientX - edgeTouch.x);
+        if (sideways > 10 && sideways > Math.abs(touch.clientY - edgeTouch.y))
+            swiped = Date.now();
+    },
+    { passive: true },
+);
+document.addEventListener("touchend", () => {
+    // A swipe that just ended still counts for a moment; a tap never did.
+    if (edgeTouch && swiped > edgeTouch.at) swiped = Date.now();
+    edgeTouch = null;
+});
+document.addEventListener("touchcancel", () => {
+    if (edgeTouch) taken = Date.now();
+    edgeTouch = null;
+});
+const slides = () => {
+    const now = Date.now();
+    // A finger that went down at the edge and was never heard of again was taken by the phone too.
+    const phone =
+        now - taken < TAKEN_MS ||
+        (edgeTouch != null && now - edgeTouch.at < TAKEN_MS) ||
+        now - swiped < 1500;
+    edgeTouch = null;
+    taken = 0;
+    return (
+        canClip &&
+        !lessMotion?.matches &&
+        !phone &&
+        document.visibilityState == "visible"
+    );
+};
+
+// The pages that count. A page on its way out stays in the stack for a moment.
+const livePages = () =>
+    Array.from(stack.children as HTMLCollectionOf<HTMLElement>).filter(
+        (frame) => !frame.dataset.leaving,
+    );
+
+const slideIn = (frame: HTMLElement) => {
+    if (!slides()) return;
+    stack.classList.add("sliding");
+    frame.classList.add("page_in");
+    let over = false;
+    const done = (event?: AnimationEvent) => {
+        if (over || (event && event.target != frame)) return;
+        over = true;
+        frame.classList.remove("page_in");
+        if (!stack.querySelector(":scope > .page_in"))
+            stack.classList.remove("sliding");
+    };
+    frame.addEventListener("animationend", done);
+    setTimeout(done, 600);
+};
+
+// The page stays where it is on the screen while it slides away: the page beneath can already be
+// moved to the place where it was left.
+const slideAway = (frame: HTMLElement, box: DOMRect) => {
+    if (!slides() || box.width == 0) {
+        removeFrame(frame);
+        return;
+    }
+    frame.dataset.leaving = "1";
+    frame.style.top = `${box.top}px`;
+    frame.style.left = `${box.left}px`;
+    frame.style.width = `${box.width}px`;
+    frame.classList.remove("page_in");
+    frame.classList.add("page_out");
+    let over = false;
+    const done = (event?: AnimationEvent) => {
+        if (over || (event && event.target != frame)) return;
+        over = true;
+        removeFrame(frame);
+    };
+    frame.addEventListener("animationend", done);
+    setTimeout(done, 500);
+};
+
+// The way back can lead to a page that isn't in the stack any more, after a reload for example. It is
+// read again then, and the browser moves it, a moment later, to where the old one was left: into
+// the middle of a page that is still loading. So the top is asked for once more after that.
+const startAtTop = (frame: HTMLElement) => {
+    window.scrollTo(0, 0);
+    let left = 3;
+    const again = () => {
+        if (left-- == 0 || livePages().pop() != frame) return;
+        if (window.scrollY > 0) window.scrollTo(0, 0);
+        requestAnimationFrame(again);
+    };
+    requestAnimationFrame(again);
+};
+
 const renderFrame = (content: React.ReactNode) => {
     // This resets the stack.
     if (location.hash == "#/home") {
@@ -93,21 +218,29 @@ const renderFrame = (content: React.ReactNode) => {
         return;
     }
 
-    const frames = Array.from(stack.children as HTMLCollectionOf<HTMLElement>);
-    frames.forEach((e) => (e.style.display = "none"));
+    const frames = livePages();
     const currentFrame = frames[frames.length - 1];
     const lastFrame = frames[frames.length - 2];
 
     if (lastFrame && lastFrame.dataset.hash == location.hash) {
-        removeFrame(currentFrame);
+        const box = currentFrame.getBoundingClientRect();
+        frames.forEach((e) => {
+            if (e != currentFrame) e.style.display = "none";
+        });
+        slideAway(currentFrame, box);
         lastFrame.style.display = "block";
         if (lastFrame.dataset.title) document.title = lastFrame.dataset.title;
         return;
     }
+    frames.forEach((e) => (e.style.display = "none"));
 
     let frame = document.createElement("div");
     frame.dataset.hash = location.hash;
+    if (currentFrame) slideIn(frame);
     stack.appendChild(frame);
+    // A new page starts at its top, wherever the page before was left. (On the way back the
+    // browser brings back the place where a page was left.)
+    if (currentFrame) startAtTop(frame);
     const root = createRoot(frame);
     roots.set(frame, root);
     root.render(
@@ -168,7 +301,7 @@ const App = () => {
     }
 
     // The page on top keeps its tab title for the way back.
-    const top = stack.lastElementChild as HTMLElement | null;
+    const top = livePages().pop();
     if (top) top.dataset.title = document.title;
     setTitle(handler);
     setUI();
@@ -399,6 +532,24 @@ const reloadCache = async () => {
         cacheRetry = setTimeout(reloadCache, 30 * 1000);
 };
 
+// The fonts are asked for as soon as the start screen has been drawn, not when the first words need
+// them, and not earlier either: some browsers show nothing at all while a font is on its way.
+const fontsReady = new Promise<void>((done) => {
+    if (!document.fonts?.load) return done();
+    const load = () =>
+        Promise.all(
+            ["Exo 2", "Lexend"].flatMap((name) => [
+                document.fonts.load(`1em "${name}"`),
+                document.fonts.load(`bold 1em "${name}"`),
+            ]),
+        )
+            .catch(() => {})
+            .then(() => done());
+    requestAnimationFrame(() => setTimeout(load));
+});
+// How long the first page waits for them at most, once everything else is here.
+const FONTS_WAIT_MS = 1000;
+
 AuthClient.create({
     storage: loginStorage(),
     idleOptions: { disableIdle: true },
@@ -461,6 +612,10 @@ AuthClient.create({
         }, REFRESH_RATE_SECS * 1000);
         await window.reloadUser();
     }
+    await Promise.race([
+        fontsReady,
+        new Promise((done) => setTimeout(done, FONTS_WAIT_MS)),
+    ]);
     updateDoc();
     App();
 
@@ -506,7 +661,7 @@ const updateDoc = () => {
         const percent =
             ((h[st] || b[st]) / ((h[sh] || b[sh]) - h.clientHeight)) * 100;
         if (percent > 60) {
-            const visibleFrame = stack.lastElementChild;
+            const visibleFrame = livePages().pop();
             const pageFlipper = visibleFrame?.getElementsByClassName(
                 "pageFlipper",
             )[0] as unknown as HTMLButtonElement;

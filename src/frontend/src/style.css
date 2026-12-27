@@ -17,18 +17,60 @@ body {
     font-size: large;
 }
 
+/* Named values: the two fonts, and how long things take to move. */
+:root {
+    --font-ui: "Exo 2", ui-sans-serif, -apple-system, "Arial", sans-serif;
+    --font-text:
+        "Lexend", "Exo 2 Text", ui-sans-serif, -apple-system, "Arial",
+        sans-serif;
+    --press: 0.07s;
+    --release: 0.32s;
+    --move: 0.24s;
+    --ease-out: cubic-bezier(0.2, 0.7, 0.2, 1);
+    --sign: $accent;
+}
+
 body,
 button,
 input,
 textarea,
 select,
 code {
-    font-family:
-        "Exo 2",
-        ui-sans-serif,
-        -apple-system,
-        "Arial",
-        sans-serif;
+    font-family: var(--font-ui);
+}
+
+/* Running text (posts, comments, bios, descriptions) and what people write. Headings keep the
+   font of the app. */
+.selectable,
+.running_text,
+textarea {
+    font-family: var(--font-text);
+}
+
+.selectable,
+.running_text {
+    line-height: 1.3;
+}
+
+/* Short posts stand out a little. */
+.enlarged_text {
+    font-size: 1.1em;
+}
+
+/* Figures and dates inside a text are marked as code: same font, or they look bolder than it. */
+.selectable code {
+    font-family: var(--font-text);
+}
+
+.selectable h1,
+.selectable h2,
+.selectable h3,
+.selectable h4,
+.selectable h5,
+.selectable th,
+.selectable .blog_title {
+    font-family: var(--font-ui);
+    line-height: 1.25;
 }
 
 * {
@@ -1860,8 +1902,202 @@ button.form_choice.form_choice_on {
     padding: 1em 0 0.5em;
 }
 
+/* The waiting sign (its shape and movement are in index.html, for the start screen). */
+.loading_sign {
+    font-size: 0.9rem;
+    line-height: 1;
+}
+
+.button_working {
+    position: relative;
+    display: inline-block;
+}
+
+.button_wording {
+    visibility: hidden;
+}
+
+.button_working > .loading_sign {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    margin: 0;
+    transform: translate(-50%, -50%);
+    font-size: 0.5rem;
+}
+
+/* Pressing a button: it leans, with a soft glow, and comes back slower than it went. Its wording
+   can't be marked by holding a finger on it. */
+button {
+    -webkit-user-select: none;
+    user-select: none;
+    -webkit-touch-callout: none;
+    touch-action: manipulation;
+    transition:
+        transform var(--release) var(--ease-out),
+        box-shadow var(--release) ease,
+        border-color var(--release) ease;
+}
+
+button:active:not(:disabled) {
+    transition-duration: var(--press);
+    transform: skew(-10deg);
+    border-color: $accent;
+    box-shadow: 0 0 0 4px $frame;
+    box-shadow: 0 0 0 4px color-mix(in srgb, $accent 22%, transparent);
+}
+
+button.accent:active:not(:disabled),
+button.active:active:not(:disabled),
+.text_centered.vertically_spaced button:active:not(:disabled) {
+    transform: skew(-16deg) translateY(1px) !important;
+    border-color: #000000;
+    box-shadow: 0 0 0 5px $frame;
+    box-shadow: 0 0 0 5px color-mix(in srgb, $accent 28%, transparent);
+}
+
+/* Tabs stand close together and all of them lean: the pressed one goes on top, with its glow. */
+.text_centered.vertically_spaced button:active:not(:disabled) {
+    position: relative;
+    z-index: 1;
+}
+
+/* A feed that is still on its way: the shape of its posts, breathing softly. */
+.placeholder_post {
+    border-radius: 10px;
+    border: 2px solid #000000;
+    background: $dark_background;
+    padding: 0.8rem;
+    margin-bottom: 1em;
+}
+
+.placeholder_head {
+    display: flex;
+    align-items: center;
+    margin-bottom: 0.8rem;
+}
+
+.placeholder_block {
+    display: block;
+    border-radius: 4px;
+    background: $frame;
+    background: color-mix(in srgb, $text 11%, transparent);
+    animation: placeholder_breath 1.2s ease-in-out infinite;
+}
+
+.placeholder_avatar {
+    width: 2em;
+    height: 2em;
+    margin-right: 0.5rem;
+}
+
+.placeholder_line {
+    height: 0.8em;
+    margin-top: 0.6em;
+}
+
+@keyframes placeholder_breath {
+    0%,
+    100% {
+        opacity: 0.55;
+    }
+    50% {
+        opacity: 1;
+    }
+}
+
+/* On a phone posts are flat, from edge to edge. */
+@media only screen and (max-width: 600px) {
+    .placeholder_post {
+        border: none;
+        border-top: 2px solid $frame;
+        border-radius: 0;
+        margin-bottom: 0.2em;
+    }
+}
+
+/* Posts that just arrived come in one after the other (counted among the posts only: a feed can
+   have its tabs in front of them). */
+.arriving > .feed_item,
+.arriving .grid_column > .feed_item {
+    animation: arrive 0.28s ease both;
+}
+.arriving > .feed_item:nth-child(2 of .feed_item),
+.arriving .grid_column > .feed_item:nth-child(2 of .feed_item) {
+    animation-delay: 0.07s;
+}
+.arriving > .feed_item:nth-child(3 of .feed_item),
+.arriving .grid_column > .feed_item:nth-child(3 of .feed_item) {
+    animation-delay: 0.14s;
+}
+.arriving > .feed_item:nth-child(n + 4 of .feed_item),
+.arriving .grid_column > .feed_item:nth-child(n + 4 of .feed_item) {
+    animation-delay: 0.21s;
+}
+
+@keyframes arrive {
+    from {
+        opacity: 0;
+        transform: translateY(6px);
+    }
+    to {
+        opacity: 1;
+        transform: none;
+    }
+}
+
+/* Changing pages. A new page comes in from the right. On the way back the page on top slides
+   away to the right, pinned to its place on the screen, above the earlier page. */
+#stack.sliding {
+    overflow-x: clip;
+}
+
+.page_in {
+    animation: page_in var(--move) var(--ease-out) both;
+}
+
+.page_out {
+    position: fixed;
+    z-index: 2;
+    background: $background;
+    pointer-events: none;
+    animation: page_out 0.22s cubic-bezier(0.4, 0, 0.8, 0.4) both;
+}
+
+@keyframes page_in {
+    from {
+        opacity: 0;
+        transform: translateX(min(22%, 96px));
+    }
+    to {
+        opacity: 1;
+        transform: none;
+    }
+}
+
+@keyframes page_out {
+    from {
+        opacity: 1;
+        transform: none;
+    }
+    to {
+        opacity: 0;
+        transform: translateX(min(28%, 120px));
+    }
+}
+
+/* Nothing moves for people who asked their device for less motion. */
 @media (prefers-reduced-motion: reduce) {
-    .form_backdrop {
+    .form_backdrop,
+    .page_in,
+    .page_out,
+    .arriving > .feed_item,
+    .arriving .grid_column > .feed_item,
+    .placeholder_block {
         animation: none;
+    }
+
+    button {
+        transition: none;
     }
 }

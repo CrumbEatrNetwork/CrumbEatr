@@ -30,6 +30,7 @@ import {
     ArrowDown,
     failed,
     switchCall,
+    openPage,
 } from "./common";
 import {
     reaction2icon,
@@ -293,7 +294,7 @@ export const PostView = ({
                 skipClicks(e.target))
         )
             return;
-        location.href = `#/post/${post.id}`;
+        openPage(`#/post/${post.id}`);
     };
 
     const react = (id: number) => {
@@ -486,9 +487,7 @@ export const PostView = ({
                     </article>
                 )}
                 {showExpandButton && (
-                    <ArrowDown
-                        onClick={() => (location.href = `#/post/${post.id}`)}
-                    />
+                    <ArrowDown onClick={() => openPage(`#/post/${post.id}`)} />
                 )}
                 {showExtension && "Poll" in post.extension && (
                     <PollView

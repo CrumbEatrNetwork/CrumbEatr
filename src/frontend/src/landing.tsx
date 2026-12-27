@@ -20,6 +20,8 @@ export const Landing = () => {
             ? "found"
             : "unknown",
     );
+    // The first posts wait a moment for the tags above them, so that they don't get pushed down.
+    const [tagsSettled, setTagsSettled] = React.useState(false);
     React.useEffect(() => {
         if (realmStatus != "unknown") return;
         window.api
@@ -95,8 +97,10 @@ export const Landing = () => {
                 size={bigScreen() ? 60 : 30}
                 heartbeat={feed}
                 realm={realm}
+                onSettled={() => setTagsSettled(true)}
             />
             <PostFeed
+                hold={!tagsSettled}
                 heartbeat={feed}
                 refreshRateSecs={10 * 60}
                 title={title}
@@ -142,16 +146,24 @@ export const Landing = () => {
     );
 };
 
+// The tags that were shown, by realm: on the way back they are there at once.
+const shownTags: { [realm: string]: [string, number][] } = {};
+
 export const TagCloud = ({
     size,
     heartbeat,
     realm,
+    onSettled,
 }: {
     size: number;
     heartbeat: any;
     realm: string;
+    // Called when it is known what is shown here.
+    onSettled?: () => void;
 }) => {
-    const [tags, setTags] = React.useState<[string, number][]>();
+    const [tags, setTags] = React.useState<[string, number][] | undefined>(
+        shownTags[realm],
+    );
     const loadTags = async () => {
         let tags =
             (await window.api.query<[string, number][]>(
@@ -167,12 +179,15 @@ export const TagCloud = ({
             Math.ceil(((N - min) / (max - min)) * 10),
         ]);
         tags.sort((a, b) => (a[0] > b[0] ? 1 : -1));
+        shownTags[realm] = tags;
         setTags(tags);
     };
     React.useEffect(() => {
-        loadTags();
+        if (tags) onSettled?.();
+        loadTags().finally(() => onSettled?.());
     }, [heartbeat]);
-    if (tags == null) return <Loading />;
+    // Nothing is shown while the tags are on their way.
+    if (tags == null) return null;
     if (tags.length == 0) return null;
     return (
         <div id="tag_cloud" className="row_container ">
