@@ -19,6 +19,10 @@ test("Important links work", async ({ page }) => {
     ).toBeVisible();
     await expect(page.getByRole("heading", { name: "Arbiters" })).toBeVisible();
     await page.goBack();
+    // The page that was left slides away first.
+    await expect(
+        page.getByRole("heading", { name: "WHITE PAPER" }),
+    ).toBeHidden();
 
     await page.getByRole("link", { name: "DASHBOARD" }).click();
     await expect(page.getByText("LAST UPGRADE")).toBeVisible();

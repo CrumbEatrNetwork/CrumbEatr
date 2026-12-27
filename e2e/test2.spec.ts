@@ -155,6 +155,9 @@ test.describe("Regular users flow", () => {
         // Let's mint cycles. The answer that tells about the new credits gets lost on the way back:
         // the credits are there all the same, and the form has to see that by itself.
         await expect(page.getByTestId("credits-balance")).toHaveText("976");
+        const icpField = page.getByTestId("icp-balance");
+        await expect(icpField).toHaveText(/^\d/);
+        const icpBeforeMinting = await icpField.textContent();
         await page.evaluate(() => {
             const api = (window as any).api;
             const call = api.call.bind(api);
@@ -183,10 +186,10 @@ test.describe("Regular users flow", () => {
         await closeForm(page);
         await expect(page.getByTestId("credits-balance")).toHaveText("2,976");
 
-        // Let's transfer some ICP to a principal
-        const icpBalance = parseFloat(
-            await page.getByTestId("icp-balance").textContent(),
-        );
+        // Let's transfer some ICP to a principal. The wallet loads its ICP balance a moment after
+        // the credits, so wait until the ICP that was just spent is gone.
+        await expect(icpField).not.toHaveText(icpBeforeMinting);
+        const icpBalance = parseFloat(await icpField.textContent());
         const transferAmount = (icpBalance / 4).toFixed(4);
         await page.getByTestId("icp-transfer-button").click();
         await page
