@@ -256,7 +256,6 @@ const MarkdownContent = ({
     collapse,
     preview,
     linksOnly,
-    primeMode,
     classNameArg,
 }: {
     post?: boolean;
@@ -269,7 +268,6 @@ const MarkdownContent = ({
     // without a click, so nobody can use them to find out IP addresses. Everywhere else pictures
     // of other servers are shown by themselves, like in posts.
     linksOnly?: boolean;
-    primeMode?: boolean;
     classNameArg?: string;
 }) => {
     const body = value;
@@ -300,14 +298,7 @@ const MarkdownContent = ({
         value = value.slice(0, cutPos);
         if (preview) value += "\n\n- - -\n\n";
     }
-    const complexPost = ["# ", "## ", "!["].some((pref) =>
-        value.startsWith(pref),
-    );
-    const words = value.split(" ").length;
-    const lines = value.split("\n").length;
-    let className = classNameArg || "";
-    if (primeMode && lines < 10 && !complexPost && words < 50)
-        className += " enlarged_text";
+    const className = classNameArg || "";
 
     return React.useMemo(() => {
         const images = linksOnly ? [] : externalImages(body).map(normalizeUrl);

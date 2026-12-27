@@ -1002,7 +1002,7 @@ const Restrictions = ({ realm }: { realm: Realm }) => {
         <>
             {" "}
             <h3>Realm access restrictions</h3>
-            <ul>
+            <ul className="running_text">
                 {restrictions.map((line, i) => (
                     <li key={i}>{line}</li>
                 ))}

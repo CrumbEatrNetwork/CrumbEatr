@@ -374,13 +374,7 @@ export const Form = ({
                 postId == null ? "prime" : ""
             } framed`}
         >
-            <Content
-                post={true}
-                urls={tmpUrls}
-                value={value}
-                preview={true}
-                primeMode={postId == null}
-            />
+            <Content post={true} urls={tmpUrls} value={value} preview={true} />
             {poll && (
                 <PollView poll={poll} created={Number(new Date()) * 1000000} />
             )}
@@ -454,6 +448,7 @@ export const Form = ({
             {!showTextField && (
                 <input
                     type="text"
+                    className="text_field"
                     placeholder="Reply here..."
                     onFocus={() => setShowTextField(true)}
                 />

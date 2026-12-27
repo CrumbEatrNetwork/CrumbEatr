@@ -136,7 +136,7 @@ export const PostSubmissionForm = ({
                 realmArg={post?.realm || currentRealm()}
             />
             <h3>Tips</h3>
-            <ul>
+            <ul className="running_text">
                 <li>
                     Use{" "}
                     <a target="_blank" href="https://commonmark.org/help/">

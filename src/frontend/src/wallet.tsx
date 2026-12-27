@@ -99,37 +99,43 @@ export const Welcome = () => {
                                     }
                                 />
                                 <h2>JOINING</h2>
-                                <p>
-                                    To join {window.backendCache.config.name}{" "}
-                                    you need "credits". Credits are app-internal
-                                    tokens which you spend as a "gas" while
-                                    using the app. You can mint credits yourself
-                                    or you can use an invite pre-charged with
-                                    credits created by another{" "}
-                                    {window.backendCache.config.name} user. Ask
-                                    around on socials for an invite or keep
-                                    reading to get on board faster.
-                                </p>
-                                <p>
-                                    To mint credits, you need to transfer a
-                                    small amount of ICP to an account controlled
-                                    by the {window.backendCache.config.name}{" "}
-                                    canister. You get <code>1000</code> credits
-                                    for as little as{" "}
-                                    <code>~{USD_PER_XDR} USD</code> (corresponds
-                                    to 1{" "}
-                                    <a href="https://en.wikipedia.org/wiki/Special_drawing_rights">
-                                        XDR
-                                    </a>
-                                    ). Before you mint credits, make sure you
-                                    understand{" "}
-                                    <a href="#/whitepaper">
-                                        how {window.backendCache.config.name}{" "}
-                                        works
-                                    </a>
-                                    !
-                                </p>
-                                <p>Ready to mint? Continue below!</p>
+                                <div className="running_text">
+                                    <p>
+                                        To join{" "}
+                                        {window.backendCache.config.name} you
+                                        need "credits". Credits are app-internal
+                                        tokens which you spend as a "gas" while
+                                        using the app. You can mint credits
+                                        yourself or you can use an invite
+                                        pre-charged with credits created by
+                                        another{" "}
+                                        {window.backendCache.config.name} user.
+                                        Ask around on socials for an invite or
+                                        keep reading to get on board faster.
+                                    </p>
+                                    <p>
+                                        To mint credits, you need to transfer a
+                                        small amount of ICP to an account
+                                        controlled by the{" "}
+                                        {window.backendCache.config.name}{" "}
+                                        canister. You get <code>1000</code>{" "}
+                                        credits for as little as{" "}
+                                        <code>~{USD_PER_XDR} USD</code>{" "}
+                                        (corresponds to 1{" "}
+                                        <a href="https://en.wikipedia.org/wiki/Special_drawing_rights">
+                                            XDR
+                                        </a>
+                                        ). Before you mint credits, make sure
+                                        you understand{" "}
+                                        <a href="#/whitepaper">
+                                            how{" "}
+                                            {window.backendCache.config.name}{" "}
+                                            works
+                                        </a>
+                                        !
+                                    </p>
+                                    <p>Ready to mint? Continue below!</p>
+                                </div>
                             </div>
                         )}
                         {loadingInvoice && (

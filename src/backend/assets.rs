@@ -146,12 +146,12 @@ pub fn load() {
     );
 
     add_asset(
-        &["/text-200.woff2"],
+        &["/text-250.woff2"],
         vec![(
             "Content-Type".to_string(),
             "application/font-woff2".to_string(),
         )],
-        include_bytes!("../../dist/frontend/text-200.woff2").to_vec(),
+        include_bytes!("../../dist/frontend/text-250.woff2").to_vec(),
     );
 
     add_asset(
@@ -164,12 +164,12 @@ pub fn load() {
     );
 
     add_asset(
-        &["/text-200-ext.woff2"],
+        &["/text-250-ext.woff2"],
         vec![(
             "Content-Type".to_string(),
             "application/font-woff2".to_string(),
         )],
-        include_bytes!("../../dist/frontend/text-200-ext.woff2").to_vec(),
+        include_bytes!("../../dist/frontend/text-250-ext.woff2").to_vec(),
     );
 
     add_asset(

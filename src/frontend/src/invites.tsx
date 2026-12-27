@@ -36,7 +36,7 @@ export const Invites = () => {
             <HeadBar title="INVITES" shareLink="invites" />
             <div className="spaced">
                 <h2>Create an invite</h2>
-                <ul>
+                <ul className="running_text">
                     <li>
                         You can invite new users to {name} by creating invites
                         for them.

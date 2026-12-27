@@ -480,7 +480,6 @@ export const PostView = ({
                             post={true}
                             value={body}
                             collapse={!expanded}
-                            primeMode={isRoot(post) && !repost}
                             urls={urls}
                             linksOnly={linksOnly}
                         />

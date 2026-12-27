@@ -168,7 +168,7 @@ export const Settings = ({ invite }: { invite?: string }) => {
                 <div className="bottom_half_spaced">About you</div>
                 <input
                     placeholder="tell us what we should know about you"
-                    className="bottom_spaced"
+                    className="bottom_spaced text_field"
                     type="text"
                     value={about}
                     onChange={(event) => setAbout(event.target.value)}
@@ -419,7 +419,7 @@ export const Settings = ({ invite }: { invite?: string }) => {
                             <option value="off">OFF</option>
                         </select>
                         <h3>Noise filter</h3>
-                        <div className="stands_out">
+                        <div className="stands_out running_text">
                             <p>The noise filters define:</p>
                             <ul>
                                 <li>
