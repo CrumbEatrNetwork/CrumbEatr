@@ -337,17 +337,24 @@ export const HeadBar = ({
     );
 };
 
+// The colours of a realm's label: its own colour with black or white letters, whichever stands
+// out more on it.
 export const realmColors = (name: string, col?: string) => {
-    const light = (col: string) => {
+    const luminance = (col: string) => {
         const hex = col.replace("#", "");
-        const c_r = parseInt(hex.substring(0, 0 + 2), 16);
-        const c_g = parseInt(hex.substring(2, 2 + 2), 16);
-        const c_b = parseInt(hex.substring(4, 4 + 2), 16);
-        const brightness = (c_r * 299 + c_g * 587 + c_b * 114) / 1000;
-        return brightness > 155;
+        const [r, g, b] = [0, 2, 4].map((at) => {
+            const part = parseInt(hex.substring(at, at + 2), 16) / 255;
+            return part <= 0.04045
+                ? part / 12.92
+                : Math.pow((part + 0.055) / 1.055, 2.4);
+        });
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b;
     };
     const effCol = col || getRealmsData(name)[0] || "#FFFFFF";
-    const color = light(effCol) ? "black" : "white";
+    const lum = luminance(effCol);
+    // Contrast of black letters against contrast of white ones.
+    const color =
+        (lum + 0.05) / 0.05 >= 1.05 / (lum + 0.05) ? "black" : "white";
     return { background: effCol, color, fill: color };
 };
 

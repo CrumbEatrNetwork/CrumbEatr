@@ -284,6 +284,11 @@ ul.comments {
     margin-left: 0;
 }
 
+/* The avatar of a comment stands in line with the comment's text. */
+.comments .post_head .pfp_link {
+    margin-left: 0.7rem;
+}
+
 /* Single source of truth for the gap between a UserLink avatar and its username, so post
    and comment headers match. (In comments the chip sits right at this gap.) */
 .pfp_link .avatar {
@@ -486,6 +491,11 @@ a {
 
 a:visited {
     color: $visited_clickable;
+}
+
+/* A name reads the same whether its page was visited or not. */
+a.user_link:visited {
+    color: $clickable;
 }
 
 a:hover {
@@ -943,7 +953,8 @@ p > img {
     max-width: 100%;
 }
 
-.comment img {
+/* The pictures of a comment's text; the avatar in its head is not one of them. */
+.comment article img {
     max-width: 70%;
     border-radius: 10px;
     margin: 1em;
@@ -1032,6 +1043,11 @@ div.thumbnails {
     font-size: x-small;
     font-weight: bold;
     opacity: 0.9;
+}
+
+.realm_tag {
+    font-size: 12px;
+    opacity: 1;
 }
 
 .reply_tag {
@@ -1423,7 +1439,7 @@ label svg {
         border-radius: 0;
     }
 
-    .prime img {
+    .prime img:not(.avatar) {
         border-radius: 0;
     }
 
@@ -1449,10 +1465,6 @@ label svg {
 
     a:hover {
         filter: none;
-    }
-
-    .realm_tag {
-        font-size: x-small;
     }
 
     .db_cell {
