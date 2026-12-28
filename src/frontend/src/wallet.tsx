@@ -242,6 +242,50 @@ export const ownAddresses = (user: User) => {
         : null;
 };
 
+// Stands under the message that the account couldn't be read. The ICP of a login lies at an
+// address only this login can use, and sending it needs nothing but the ICP ledger: so it stays
+// within reach. The address comes from the login alone.
+export const IcpWalletOnly = () => {
+    const [beat, setBeat] = React.useState(new Date());
+    let owner: Principal;
+    try {
+        owner = Principal.fromText(window.principalId);
+    } catch (_) {
+        return null;
+    }
+    const addresses = { principal: owner.toText(), account: icpAccount(owner) };
+    return (
+        <div className="spaced top_spaced" data-testid="icp-wallet-only">
+            <hr />
+            <div className="vcentered">
+                <h2 className="max_width_col">ICP</h2>
+                <ButtonWithLoading
+                    label="SEND"
+                    testId="icp-wallet-only-send"
+                    onClick={async () => {
+                        if (await sendIcp(addresses)) setBeat(new Date());
+                    }}
+                />
+            </div>
+            <div className="vcentered">
+                <div className="max_width_col">Wallet</div>
+                <code data-testid="icp-wallet-only-balance">
+                    <ICPAccountBalance
+                        heartbeat={beat}
+                        address={owner}
+                        units={false}
+                        decimals={8}
+                    />
+                </code>
+            </div>
+            <div className="small_text top_half_spaced">
+                Your ICP wallet doesn't need your account, so you can use it
+                meanwhile.
+            </div>
+        </div>
+    );
+};
+
 const shortenAccount = (account: string) =>
     `${account.slice(0, 6)}..${account.substr(account.length - 6)}`;
 

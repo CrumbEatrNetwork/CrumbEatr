@@ -69,17 +69,21 @@ export type ReadRecipient = Recipient | { problem: string };
 const LOST = "Nobody owns this address. Anything sent to it is lost.";
 const STUCK =
     "This is the app's own address. Nobody can use what is sent to it.";
+const APP_OWN =
+    "This is the app's own address. ICP sent to it goes to the app's treasury and can't be given back.";
 
 // Reads a typed or pasted address. Both kinds of address carry a checksum, so a typing mistake is
 // found here and not after the transfer.
 export const readRecipient = (
     input: string,
     // `accounts`: ICP account addresses are accepted too. `own`: the sender's own addresses.
-    // `stuck`: principals that can receive but never send.
+    // `stuck`: principals that can receive but never send. `app`: the app's own principal and
+    // ICP account, which keep what they receive.
     options: {
         accounts: boolean;
         own: { principal: string; account?: string };
         stuck?: string[];
+        app?: string[];
     },
 ): ReadRecipient => {
     const text = input.replace(/\s+/g, "").toLowerCase();
@@ -107,6 +111,7 @@ export const readRecipient = (
             };
         if (text == options.own.account)
             return { problem: "This is your own address." };
+        if (options.app?.includes(text)) return { problem: APP_OWN };
         return { kind: "account", text };
     }
 
@@ -130,6 +135,7 @@ export const readRecipient = (
     if (canonical == options.own.principal)
         return { problem: "This is your own address." };
     if (options.stuck?.includes(canonical)) return { problem: STUCK };
+    if (options.app?.includes(canonical)) return { problem: APP_OWN };
     return { kind: "principal", principal, text: canonical };
 };
 

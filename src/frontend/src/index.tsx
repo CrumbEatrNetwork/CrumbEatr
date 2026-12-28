@@ -30,7 +30,7 @@ import {
 } from "./common";
 import { Settings } from "./settings";
 import { ApiGenerator } from "./api";
-import { Welcome, WelcomeInvited } from "./wallet";
+import { IcpWalletOnly, Welcome, WelcomeInvited } from "./wallet";
 import { loginStorage, watchSession } from "./logins";
 import { Proposals } from "./proposals";
 import { Tokens, TransactionView, TransactionsView } from "./tokens";
@@ -315,10 +315,13 @@ const App = () => {
     failedStartShown = startFailed();
     if (failedStartShown) {
         content = (
-            <LoadFailed
-                what={settingsRead() ? "your account" : undefined}
-                retry={retryStart}
-            />
+            <>
+                <LoadFailed
+                    what={settingsRead() ? "your account" : undefined}
+                    retry={retryStart}
+                />
+                {window.principalId && <IcpWalletOnly />}
+            </>
         );
         clearTimeout(startRetry);
         startRetry = setTimeout(retryStart, 10 * 1000);
@@ -331,6 +334,11 @@ const App = () => {
         ) : (
             <WelcomeInvited />
         );
+    } else if (handler == "wallet" && window.user) {
+        // An old address of the page for new people. A member has nothing to do there, and the
+        // way back must not lead here again.
+        location.replace("#/");
+        return;
     } else if (handler == "wallet" || (window.principalId && !window.user)) {
         content = <Welcome />;
     } else if (handler == "post") {

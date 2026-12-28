@@ -7,8 +7,10 @@ import {
     hex,
     ICP_DEFAULT_FEE,
     ICP_LEDGER_ID,
+    icpAccount,
     Loading,
 } from "./common";
+import { CANISTER_ID } from "./env";
 import { showImportant } from "./notice";
 import {
     addressGroups,
@@ -365,6 +367,7 @@ type SendSpec = {
               accounts: boolean;
               own: { principal: string; account?: string };
               stuck?: string[];
+              app?: string[];
           };
     minimum?: bigint;
     // The balance as far as the page knows it already, and a way to load it. `null`: unknown.
@@ -913,6 +916,16 @@ const icpBalance = async (account: string) => {
     return e8s < ZERO ? null : e8s;
 };
 
+// The app's principal and its main ICP account. ICP sent to them becomes the app's treasury.
+const appAddresses = (): string[] => {
+    try {
+        const app = Principal.fromText(CANISTER_ID);
+        return [app.toText(), icpAccount(app)];
+    } catch (_) {
+        return [];
+    }
+};
+
 export const sendIcp = (own: { principal: string; account: string }) =>
     openForm<Closed>((close) => (
         <Send
@@ -925,7 +938,7 @@ export const sendIcp = (own: { principal: string; account: string }) =>
                 fee: ICP_FEE,
                 feeLabel: "Network fee",
                 wallet: "your wallet",
-                to: { accounts: true, own },
+                to: { accounts: true, own, app: appAddresses() },
                 balance: () => icpBalance(own.account),
                 stamped: true,
                 send: async (to, amount, stamp) => {

@@ -52,7 +52,8 @@ import {
 import { ProposalView } from "./proposals";
 import { Post, PostId, UserId } from "./types";
 import { MAINNET_MODE } from "./env";
-import { showError } from "./notice";
+import { showError, showNote } from "./notice";
+import { UNCLEAR_RESULT } from "./api";
 import { sendTip } from "./forms";
 
 // The text of a post, or of one of its earlier versions.
@@ -147,6 +148,146 @@ const withChange = (
 const justMade = new Map<PostId, number>();
 
 export const postMade = (id: PostId) => justMade.set(id, Date.now());
+
+// A post or comment whose sending got no answer may have been made all the same. Such a sending
+// is remembered, over a reload too, and the next SEND at the same place first looks whether the
+// text is there already. So nothing is made twice because an answer got lost. Looking only reads;
+// when it can't tell, the member is told so and nothing is sent.
+type Unanswered = {
+    user: UserId;
+    // The post a comment belongs to; null for a post.
+    parent: PostId | null;
+    // How many posts and comments the member had before, and the newest one made on this page.
+    count: number;
+    newest: number;
+    at: number;
+};
+const UNANSWERED = "unanswered_sends";
+const UNANSWERED_FOR_MS = 24 * 3600 * 1000;
+export const NO_ANSWER_YET =
+    "No answer came back, so nobody knows yet whether this was sent. Tap SEND again in a moment: the app looks for it first and doesn't send it twice.";
+export const STILL_NO_ANSWER =
+    "There is still no answer from the app, so nothing was sent. Please try again in a moment.";
+let newestOwnPost = -1;
+// For a browser that keeps nothing.
+let unansweredHere: Unanswered[] = [];
+
+const unanswered = (): Unanswered[] => {
+    let marks = unansweredHere;
+    try {
+        const kept = JSON.parse(localStorage.getItem(UNANSWERED) || "null");
+        if (Array.isArray(kept)) marks = kept;
+    } catch (_) {}
+    return marks.filter(
+        (mark) =>
+            mark &&
+            typeof mark.count == "number" &&
+            typeof mark.newest == "number" &&
+            Date.now() - mark.at < UNANSWERED_FOR_MS,
+    );
+};
+
+const keepUnanswered = (marks: Unanswered[]) => {
+    unansweredHere = marks.slice(-20);
+    try {
+        if (unansweredHere.length)
+            localStorage.setItem(UNANSWERED, JSON.stringify(unansweredHere));
+        else localStorage.removeItem(UNANSWERED);
+    } catch (_) {}
+};
+
+// Looks for a post or comment of the member with this text that was made after the mark.
+// "unknown": the app gave no answer.
+const lookForSent = async (
+    text: string,
+    mark: Unanswered,
+): Promise<PostId | "absent" | "unknown"> => {
+    const account = await window.api.read<any>("user", []);
+    if (!account?.value) return "unknown";
+    const made = Number(account.value.num_posts) - mark.count;
+    if (!(made > 0)) return "absent";
+    const posts = await window.api.query<Post[]>(
+        "user_posts",
+        window.user.name,
+        0,
+        0,
+    );
+    if (!posts) return "unknown";
+    const post = posts
+        .slice(0, made)
+        .find(
+            (post) =>
+                post.user == mark.user &&
+                post.id > mark.newest &&
+                (post.parent ?? null) == mark.parent &&
+                post.body == text,
+        );
+    return post ? post.id : "absent";
+};
+
+// Sends a post or comment and returns its number, or null if it wasn't made or nobody knows; the
+// member is told then. `send` returns the app's answer.
+export const sendOnce = async (
+    text: string,
+    parent: PostId | undefined,
+    send: () => Promise<any>,
+): Promise<PostId | null> => {
+    const user = window.user.id;
+    const place = parent ?? null;
+    const here = (mark: Unanswered) =>
+        mark.user == user && mark.parent == place;
+    const settled = () => keepUnanswered(unanswered().filter((m) => !here(m)));
+
+    let mark = unanswered().find(here);
+    if (mark) {
+        const seen = await lookForSent(text, mark);
+        if (seen == "unknown") {
+            showError(STILL_NO_ANSWER);
+            return null;
+        }
+        if (seen != "absent") {
+            settled();
+            showNote("This was sent already, so it wasn't sent again.");
+            return seen;
+        }
+    }
+
+    const count = window.user.num_posts;
+    const result = await send();
+    if (result && "Ok" in result) {
+        const id = Number(result.Ok);
+        newestOwnPost = Math.max(newestOwnPost, id);
+        if (mark) settled();
+        return id;
+    }
+    if (result?.Err && result.Err != UNCLEAR_RESULT) {
+        showError(result.Err);
+        return null;
+    }
+
+    if (!mark) {
+        mark = {
+            user,
+            parent: place,
+            count,
+            newest: newestOwnPost,
+            at: Date.now(),
+        };
+        keepUnanswered([...unanswered(), mark]);
+    }
+    // The call can still be on its way, so one look isn't enough.
+    for (let attempt = 0; attempt < 3; attempt++) {
+        if (attempt > 0)
+            await new Promise((resolve) => setTimeout(resolve, 2000));
+        const seen = await lookForSent(text, mark);
+        if (seen != "unknown" && seen != "absent") {
+            settled();
+            return seen;
+        }
+    }
+    showError(NO_ANSWER_YET);
+    return null;
+};
 
 export const PostView = ({
     id,
@@ -329,22 +470,20 @@ export const PostView = ({
         blobs: [string, Uint8Array][],
     ) => {
         if (!fitsOneMessage("comment", [comment], blobs)) return false;
-        const result: any = await window.api.add_post(
-            comment,
-            blobs,
-            [post.id],
-            [],
-            [],
+        const commentId = await sendOnce(comment, post.id, () =>
+            window.api.add_post(comment, blobs, [post.id], [], []),
         );
-        if (failed(result)) return false;
-        const commentId = result.Ok;
-        post.children.push(Number(commentId));
-        post.tree_size += 1;
+        if (commentId == null) return false;
+        // A comment found after a lost answer can be in the list already.
+        if (!post.children.includes(commentId)) {
+            post.children.push(commentId);
+            post.tree_size += 1;
+        }
         // The backend makes everybody who comments a watcher of the post.
         if (!post.watchers.includes(window.user.id))
             post.watchers.push(window.user.id);
         setPost({ ...post });
-        announce(post, { comment: Number(commentId) });
+        announce(post, { comment: commentId });
         // The cost went off the credits: the account is read again.
         window.reloadUser();
         toggleInfo(false);
