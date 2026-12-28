@@ -10,7 +10,6 @@ import {
     LoadFailed,
     realmColors,
     RealmSpan,
-    setTitle,
     ToggleButton,
     UserLink,
     userList,
@@ -639,8 +638,6 @@ export const RealmHeader = ({ name }: { name: string }) => {
         loadRealm();
         toggleInfo(false);
     }, [name]);
-
-    setTitle(`realm ${name}`);
 
     // The page below says that there is no such realm, see `Landing`.
     if (notFound) return null;

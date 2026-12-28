@@ -128,7 +128,7 @@ input[type="color"] {
     padding: 1em;
     border-radius: 15px;
     background: $dark_background;
-    overflow: scroll;
+    overflow: auto;
     max-height: 90vh;
 }
 
@@ -476,7 +476,7 @@ code {
 }
 
 pre {
-    overflow: scroll;
+    overflow: auto;
 }
 
 a {
@@ -955,7 +955,8 @@ article img {
     margin-left: auto;
     margin-right: auto;
     display: block;
-    object-fit: cover;
+    /* A picture taller than the limit is shown whole, not cut. */
+    object-fit: contain;
 }
 
 .external_image_bar {
@@ -998,7 +999,6 @@ img.avatar {
     object-fit: cover;
     border-radius: 22%;
     vertical-align: middle;
-    background: $code_background;
 }
 
 img.avatar.large {

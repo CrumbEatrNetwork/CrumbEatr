@@ -303,7 +303,10 @@ const App = () => {
     // The page on top keeps its tab title for the way back.
     const top = livePages().pop();
     if (top) top.dataset.title = document.title;
-    setTitle(handler);
+    // A realm's pages are named after the realm.
+    setTitle(
+        handler == "realm" && param ? `realm ${param.toUpperCase()}` : handler,
+    );
     setUI();
     if (handler == "realm" && param && currentRealm() != param) {
         setRealmUI(param.toUpperCase());

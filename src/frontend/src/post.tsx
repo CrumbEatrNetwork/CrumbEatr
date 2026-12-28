@@ -179,6 +179,7 @@ export const PostView = ({
     const [body, setBody] = React.useState(data ? bodyOf(data, version) : "");
     const [urls, setUrls] = React.useState(data ? filesToUrls(data.files) : {});
     const [notFound, setNotFound] = React.useState(false);
+    const [noAnswer, setNoAnswer] = React.useState(false);
     const [hidden, setHidden] = React.useState(false);
     const [showComments, toggleComments] = React.useState(!!prime);
     const [showInfo, toggleInfo] = React.useState(false);
@@ -191,25 +192,37 @@ export const PostView = ({
     const opened = React.useRef(false);
     const broughtIntoView = React.useRef(false);
 
+    const readPost = () => window.api.query<Post[]>("posts", [id]);
     const loadData = async (preloadedData?: Post) => {
-        let data = preloadedData || (await loadPosts([id])).pop();
+        setNoAnswer(false);
+        let answer = preloadedData ? [preloadedData] : await readPost();
         for (
             let attempt = 0;
-            !data &&
+            !answer?.length &&
             attempt < 3 &&
             Date.now() - (justMade.get(id) || 0) < 30000;
             attempt++
         ) {
             await new Promise((resolve) => setTimeout(resolve, 1000));
-            data = (await loadPosts([id])).pop();
+            answer = await readPost();
         }
+        // No answer is not the same as no such post.
+        if (!answer) {
+            setNoAnswer(true);
+            return;
+        }
+        const data = answer[0];
         if (!data) {
             setNotFound(true);
             return;
         }
+        if (!preloadedData) expandUser(data);
 
         setBody(bodyOf(data, version));
-        setUrls(filesToUrls(data.files));
+        // The same addresses keep their object: a new one would draw the text again and start
+        // its videos anew.
+        const nextUrls = filesToUrls(data.files);
+        setUrls((urls) => (sameUrls(urls, nextUrls) ? urls : nextUrls));
         setPost(data);
         // I truly do not understand why this is needed on post pages,
         // but without it, the post page opened from a feed scrolled down
@@ -221,6 +234,22 @@ export const PostView = ({
     React.useEffect(() => {
         loadData(data);
     }, [id, version, data]);
+
+    // The width of the post is known once it is drawn, `showCarret` needs it.
+    const [, setMeasured] = React.useState(false);
+    const drawn = !!post;
+    React.useEffect(() => {
+        if (drawn) setMeasured(true);
+    }, [drawn]);
+
+    // The tab is named once per post and only by the page on the screen: a page that lies under
+    // another one is drawn again too, for example when its post arrives late.
+    const authorName = post?.userObject.name;
+    React.useEffect(() => {
+        const box: any = refPost.current;
+        if (prime && post && box?.offsetParent)
+            setTitle(`Post #${post.id} by @${authorName}`);
+    }, [prime, post?.id, authorName]);
 
     React.useEffect(() => {
         const article: any = refArticle.current;
@@ -249,7 +278,26 @@ export const PostView = ({
     }, []);
 
     if (!post) {
-        if (notFound) return <NotFound />;
+        if (noAnswer)
+            return (
+                <div
+                    className="text_centered vertically_spaced"
+                    data-meta="skipClicks"
+                >
+                    <div className="bottom_half_spaced">Couldn't load.</div>
+                    <button className="active" onClick={() => loadData()}>
+                        TRY AGAIN
+                    </button>
+                </div>
+            );
+        if (notFound)
+            return repost ? (
+                <div className="text_centered vertically_spaced">
+                    This post isn't available.
+                </div>
+            ) : (
+                <NotFound />
+            );
         return <Loading />;
     }
 
@@ -384,8 +432,6 @@ export const PostView = ({
                   length: body.length,
               }
             : undefined;
-
-    if (prime) setTitle(`Post #${post.id} by @${post.userObject.name}`);
 
     const showExtension = !isNSFW && post.extension && !repost;
 
@@ -585,10 +631,13 @@ const Comments = ({
 }) => {
     const [posts, setPosts] = React.useState<Post[]>([]);
     const [loading, setLoading] = React.useState(false);
+    const [noAnswer, setNoAnswer] = React.useState(false);
     const loadPosts = async () => {
         setLoading(true);
         const comments = await loader();
-        setPosts((comments || []).map(expandUser));
+        // No answer leaves the comments on the screen as they are.
+        if (comments) setPosts(comments.map(expandUser));
+        setNoAnswer(!comments);
         setLoading(false);
     };
 
@@ -617,6 +666,14 @@ const Comments = ({
                 ))}
             </ul>
             {loading && <Loading />}
+            {noAnswer && !loading && (
+                <div className="text_centered vertically_spaced">
+                    <div className="bottom_half_spaced">Couldn't load.</div>
+                    <button className="active" onClick={loadPosts}>
+                        TRY AGAIN
+                    </button>
+                </div>
+            )}
         </>
     );
 };
@@ -1155,7 +1212,7 @@ export const ReactionPicker = ({
                 key={reactId}
                 title={`Reward points: ${rewards}`}
                 className="medium_text reaction_button unselected centered"
-                onMouseDown={() => react(reactId)}
+                onMouseDown={(event) => event.button == 0 && react(reactId)}
                 onMouseUp={unreact}
                 onMouseLeave={cancel}
                 onTouchStart={() => react(reactId)}
@@ -1196,7 +1253,9 @@ export const Reactions = ({
                             "reaction_button " +
                             (reacted ? "selected" : "unselected")
                         }
-                        onMouseDown={() => react(parseInt(reactId))}
+                        onMouseDown={(event) =>
+                            event.button == 0 && react(parseInt(reactId))
+                        }
                         onMouseUp={unreact}
                         onMouseLeave={cancel}
                         onTouchStart={() => react(parseInt(reactId))}
@@ -1225,6 +1284,13 @@ const objectReduce = (
     f: (acc: number, key: string, val: UserId[]) => number,
     initVal: number,
 ) => Object.keys(obj).reduce((acc, key) => f(acc, key, obj[key]), initVal);
+
+const sameUrls = (a: { [id: string]: string }, b: { [id: string]: string }) => {
+    const ids = Object.keys(a);
+    return (
+        ids.length == Object.keys(b).length && ids.every((id) => a[id] == b[id])
+    );
+};
 
 export const filesToUrls = (files: { [id: string]: [number, number] }) =>
     Object.keys(files).reduce(

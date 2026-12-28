@@ -478,6 +478,19 @@ const linkRenderer =
                 props.href = "#" + props.href.replace("/#/", "/");
             }
         }
+        // Another site opens beside the app, whatever the link is called.
+        if (!props.target) {
+            try {
+                const url = new URL(props.href);
+                if (
+                    ["http:", "https:"].includes(url.protocol) &&
+                    !isInternal(url)
+                ) {
+                    props.rel = "nofollow noopener noreferrer";
+                    props.target = "_blank";
+                }
+            } catch (_) {}
+        }
         return (
             <a className={className} {...props}>
                 {label}
@@ -626,9 +639,19 @@ const markdownizer = (
                         const element = (
                             <img
                                 {...props}
-                                onClick={() =>
+                                onError={
+                                    internal
+                                        ? (event) =>
+                                              loadAgain(event.currentTarget)
+                                        : undefined
+                                }
+                                onClick={(event) =>
                                     previewImg(
-                                        props.src,
+                                        // A picture that was asked for again is shown
+                                        // from the address that answered.
+                                        internal
+                                            ? event.currentTarget.src
+                                            : props.src,
                                         id,
                                         props.gallery,
                                         urls,
@@ -645,6 +668,7 @@ const markdownizer = (
                                     URL:{" "}
                                     <a
                                         rel="nofollow noopener noreferrer"
+                                        target="_blank"
                                         href={props.src}
                                     >
                                         {srcUrl?.host}
@@ -816,6 +840,22 @@ const Tweet = ({
                 onLoad={() => setLoaded(true)}
             ></iframe>
         </span>
+    );
+};
+
+// A picture that is read a moment too early comes back empty, and the browser would keep that
+// answer. It is asked for again, at most twice, under an address the browser hasn't seen yet.
+const loadAgain = (picture: HTMLImageElement) => {
+    const tries = Number(picture.dataset.tries || 0);
+    if (tries >= 2 || !picture.src.includes("/image?offset=")) return;
+    picture.dataset.tries = String(tries + 1);
+    setTimeout(
+        () => {
+            picture.src = `${picture.src.replace(/&again=\d+$/, "")}&again=${
+                tries + 1
+            }`;
+        },
+        2000 * (tries + 1),
     );
 };
 
