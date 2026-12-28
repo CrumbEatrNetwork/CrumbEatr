@@ -38,7 +38,15 @@ export const previewImg = (
 
     const closePreview = () => (preview.style.display = "none");
 
-    document.onscroll = closePreview;
+    // Scrolling the page puts the picture away, once: later the same place shows other things,
+    // lists for example, and they stay.
+    document.addEventListener(
+        "scroll",
+        () => {
+            if (preview.contains(pic)) preview.style.display = "none";
+        },
+        { once: true },
+    );
     preview.onclick = (event) => {
         let target: any = event.target;
         if (target?.id == "preview" || notGallery)

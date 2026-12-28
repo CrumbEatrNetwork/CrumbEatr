@@ -76,6 +76,9 @@ type PostChange = {
     comment?: PostId;
     // All reactions of the post as they really are, after one that didn't go through.
     reactions?: { [id: number]: UserId[] };
+    // The post was changed as a whole (deleted, tipped, moved out of its realm): its other views
+    // read it again.
+    stored?: boolean;
 };
 
 const POST_CHANGED = "post_changed";
@@ -89,6 +92,7 @@ const announce = (
         reaction?: number;
         comment?: PostId;
         reactions?: { [id: number]: UserId[] };
+        stored?: boolean;
     },
 ) => {
     const above: PostId[] = [];
@@ -268,14 +272,30 @@ export const PostView = ({
         return () => observer.disconnect();
     }, [post, body, safeToOpen]);
 
+    // The newest `loadData`, for the listener below.
+    const reload = React.useRef(loadData);
+    reload.current = loadData;
+    // Set while this view tells the others about a change it has read already.
+    const ownChange = React.useRef(false);
+    const tellOtherViews = () => {
+        if (!post) return;
+        ownChange.current = true;
+        announce(post, { stored: true });
+        ownChange.current = false;
+    };
+
     React.useEffect(() => {
         const listener = (event: Event) => {
             const change = (event as CustomEvent<PostChange>).detail;
+            if (change.stored) {
+                if (change.id == id && !ownChange.current) reload.current();
+                return;
+            }
             setPost((post) => post && withChange(post, change));
         };
         window.addEventListener(POST_CHANGED, listener);
         return () => window.removeEventListener(POST_CHANGED, listener);
-    }, []);
+    }, [id]);
 
     if (!post) {
         if (noAnswer)
@@ -600,8 +620,14 @@ export const PostView = ({
                         version={version}
                         versionSpecified={versionSpecified}
                         postCreated={postCreated}
-                        callback={async () => await loadData()}
-                        realmMoveOutCallback={() => setHidden(true)}
+                        callback={async () => {
+                            await loadData();
+                            tellOtherViews();
+                        }}
+                        realmMoveOutCallback={() => {
+                            setHidden(true);
+                            tellOtherViews();
+                        }}
                     />
                 </div>
             )}

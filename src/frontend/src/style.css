@@ -184,10 +184,20 @@ h5 {
 }
 
 .monospace *,
-.monospace {
+.monospace,
+.selectable pre,
+.running_text pre,
+.selectable pre code,
+.running_text pre code {
     font-family:
         ui-monospace, "Menlo", "Consolas", "Roboto Mono", "DejaVu Sans Mono",
         monospace;
+}
+
+/* A block of code: letters of one width, so that its indents line up, and a little smaller. */
+.selectable pre,
+.running_text pre {
+    font-size: 0.8em;
 }
 
 .prime .blog_title,
@@ -195,10 +205,6 @@ h5 {
 .prime h3 {
     border-bottom: 4px solid $light_background;
     padding-bottom: 0.5em;
-}
-
-article.prime {
-    font-size: 115%;
 }
 
 article ul,
@@ -293,6 +299,13 @@ ul.comments {
    and comment headers match. (In comments the chip sits right at this gap.) */
 .pfp_link .avatar {
     margin-right: 0.5rem;
+}
+
+/* The name, the dot and the date of a head stand on one line of writing. */
+.post_head > .pfp_link,
+.post_head > .pfp_link + span,
+.post_head > .pfp_link + span + .no_wrap {
+    align-self: baseline;
 }
 
 .comments .post_head .user_link {
@@ -856,10 +869,16 @@ hr {
     padding-left: 0.3em;
 }
 
-article table,
 article th,
 article td {
     border: 1px solid $frame;
+    overflow-wrap: break-word;
+}
+
+/* A table keeps its words whole. One that is wider than the post can be moved sideways. */
+article table {
+    display: block;
+    overflow-x: auto;
 }
 
 article,
@@ -975,7 +994,7 @@ article img {
     color: $text;
     padding: 0.8em;
     text-align: center;
-    font-family: monospace;
+    font-family: var(--font-ui);
     font-size: xx-small;
     border-radius: 5px;
 }

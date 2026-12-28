@@ -788,6 +788,58 @@ export const Avatar = ({
     />
 );
 
+// Sent on `window` when the names of the members were read again.
+const NAMES_READ = "names_read";
+
+const NAMES_READ_EVERY_MS = 30 * 1000;
+const namesAskedFor = new Set<UserId>();
+let namesTimer: any = null;
+let namesReadAt = 0;
+
+// Somebody who joined after the names were read has no name on this page yet. The names are read
+// once more then: one read for all who are missing, not more often than every half minute, and
+// only once for the same member.
+const readNamesFor = (id: UserId) => {
+    if (namesAskedFor.has(id)) return;
+    namesAskedFor.add(id);
+    if (namesTimer) return;
+    namesTimer = setTimeout(
+        async () => {
+            namesTimer = null;
+            namesReadAt = Date.now();
+            const asked = Array.from(namesAskedFor);
+            const users =
+                await window.api.query<[UserId, string, number][]>("users");
+            if (!users) {
+                // No answer: a later view of these members may ask again.
+                asked.forEach((id) => namesAskedFor.delete(id));
+                return;
+            }
+            const cache = window.backendCache;
+            users.forEach(([id, name, rewards]) => {
+                cache.users[id] = name;
+                if (cache.rewards) cache.rewards[id] = rewards;
+            });
+            window.dispatchEvent(new Event(NAMES_READ));
+        },
+        Math.max(0, namesReadAt + NAMES_READ_EVERY_MS - Date.now()),
+    );
+};
+
+// The name of a member; a missing one is asked for and drawn when it arrives.
+const useUserName = (id: UserId): string | undefined => {
+    const [, redraw] = React.useState(0);
+    const name = window.backendCache.users[id];
+    React.useEffect(() => {
+        if (name) return;
+        const listener = () => redraw((count) => count + 1);
+        window.addEventListener(NAMES_READ, listener);
+        readNamesFor(id);
+        return () => window.removeEventListener(NAMES_READ, listener);
+    }, [id, name]);
+    return name;
+};
+
 export const UserLink = ({
     id,
     classNameArg,
@@ -799,7 +851,7 @@ export const UserLink = ({
     profile?: boolean;
     pfp?: boolean;
 }) => {
-    const userName = window.backendCache.users[id];
+    const userName = useUserName(id);
     if (!userName) return <span>N/A</span>;
     const href = `#/${profile ? "user" : "journal"}/${id}`;
     // pfp is opt-in: avatars only render where a call site asks for them (post headers,

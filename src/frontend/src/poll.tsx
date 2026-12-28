@@ -189,7 +189,7 @@ export const PollView = ({
             )}
             {!expired && (
                 <span className="top_spaced small_text text_centered">
-                    <span className="inactive">
+                    <span style={{ opacity: 0.7 }}>
                         EXPIRES IN {printDelta(data.deadline - createdHoursAgo)}
                     </span>
                     {canChangeVote && (
