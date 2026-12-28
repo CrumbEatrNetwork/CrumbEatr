@@ -17,11 +17,34 @@ import { getCrc32 } from "@dfinity/principal/lib/esm/utils/getCrc";
 import { sha224 } from "@dfinity/principal/lib/esm/utils/sha224";
 import { IcrcAccount } from "@dfinity/ledger-icrc";
 import { Content } from "./content";
-import { showDone, showError, showImportant } from "./notice";
+import { showDone, showError, showImportant, showNote } from "./notice";
 
 export const USD_PER_XDR = 1.36;
 
 export const MAX_POST_SIZE_BYTES = Math.ceil(1024 * 1024 * 1.9);
+
+// One message to the app carries about 2 MB. A new post sends its pictures one by one, a comment
+// and an edit go in a single message. Says whether these parts fit into one, and tells the member
+// if they don't: such a message would never arrive.
+export const fitsOneMessage = (
+    what: "comment" | "edit",
+    texts: string[],
+    blobs: [string, Uint8Array][],
+) => {
+    const encoder = new TextEncoder();
+    const size =
+        texts.reduce((sum, text) => sum + encoder.encode(text).length, 0) +
+        blobs.reduce((sum, [_, blob]) => sum + blob.length, 0);
+    if (size <= MAX_POST_SIZE_BYTES) return true;
+    const megabytes = (bytes: number) => (bytes / (1024 * 1024)).toFixed(1);
+    showNote(
+        `These pictures are too large for one ${what}: ${megabytes(size)} MB, and ${megabytes(MAX_POST_SIZE_BYTES)} MB can be sent at once. ` +
+            (what == "comment"
+                ? "Please take one out and send it in a second comment."
+                : "Please take one out, save, and add it in a second edit."),
+    );
+    return false;
+};
 
 export const percentage = (n: number | BigInt, total: number) => {
     let p = Math.ceil((Number(n) / (total || 1)) * 10000) / 100;

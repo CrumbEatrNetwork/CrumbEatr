@@ -28,6 +28,7 @@ import { PollView } from "./poll";
 import { showError, showNote } from "./notice";
 import { buyCredits } from "./forms";
 import { ownAddresses } from "./wallet";
+import { withoutHiddenData } from "./hidden_data";
 
 const MAX_IMG_SIZE = 16777216;
 const MAX_SUGGESTED_TAGS = 5;
@@ -42,6 +43,7 @@ export const Form = ({
     repost,
     urls,
     content,
+    edited,
 }: {
     postId?: PostId;
     comment?: boolean;
@@ -57,8 +59,15 @@ export const Form = ({
     repost?: PostId;
     urls?: { [id: string]: string };
     content?: string;
+    // What the form has to know about a post it edits.
+    edited?: { poll: boolean; comment: boolean };
 }) => {
-    const draftKey = `draft_for_${comment ? "comment" : "post"}_${postId}`;
+    const isRepost = repost != null && !isNaN(repost);
+    // A repost has no number yet, like a new post. It keeps a draft of its own, or each of the two
+    // would open with the unsent text of the other.
+    const draftKey = isRepost
+        ? `draft_for_repost_${repost}`
+        : `draft_for_${comment ? "comment" : "post"}_${postId}`;
     const [value, setValue] = React.useState("");
     const [realm, setRealm] = React.useState(realmArg);
     const [submitting, setSubmitting] = React.useState(false);
@@ -81,10 +90,17 @@ export const Form = ({
     const [suggestedTags, setSuggestedTags] = React.useState<string[]>([]);
     const [suggestedUsers, setSuggestedUsers] = React.useState<string[]>([]);
     const [suggestedRealms, setSuggestedRealms] = React.useState<string[]>([]);
-    const [choresTimer, setChoresTimer] = React.useState<any>(null);
+    // The waiting save of the draft.
+    const draftTimer = React.useRef<any>(null);
     const [cursor, setCursor] = React.useState(0);
     const textarea = React.useRef<HTMLTextAreaElement>();
     const form = React.useRef();
+    // Every form has a picker of its own. Pages opened earlier stay in the document, and with one
+    // name for all of them the paperclip would open the picker of the first form there.
+    const pickerId = React.useId();
+    // The newest text, for work that takes a while: writing goes on meanwhile.
+    const newestValue = React.useRef(value);
+    newestValue.current = value;
     const tags = window.backendCache.recent_tags;
     const users = Object.values(window.backendCache.users);
     const realms = Object.keys(window.backendCache.realms_data);
@@ -161,7 +177,7 @@ export const Form = ({
             }
             if (result) {
                 setValue("");
-                clearTimeout(choresTimer);
+                clearTimeout(draftTimer.current);
                 localStorage.removeItem(draftKey);
                 setLines(3);
                 setShowTextField(false);
@@ -178,9 +194,15 @@ export const Form = ({
 
     const dropHandler = async (ev: any) => {
         ev.preventDefault();
+        const files = (ev.dataTransfer || ev.target).files;
+        // Words dragged over the form, for example: there is nothing to attach.
+        if (!files || files.length == 0) {
+            setDragAndDropping(false);
+            return;
+        }
         setBusy(true);
         try {
-            await addPictures((ev.dataTransfer || ev.target).files);
+            await addPictures(files);
         } catch (error) {
             // A file that can't be read at all has its own message already.
             if (error) showError("This file can't be read as a picture.");
@@ -194,6 +216,14 @@ export const Form = ({
         for (let i = 0; i < files.length; i++) {
             let file = files[i];
             let content = await loadFile(file);
+            // A small file would go out as it is, with all that a camera writes into a photo
+            // besides the picture: the place, the time, the device. They are taken out first.
+            // A large one is drawn anew below, which leaves them behind as well.
+            if (content.byteLength <= max_blob_size_bytes)
+                content = await withoutHiddenData(
+                    content,
+                    iOS() ? MAX_IMG_SIZE : Infinity,
+                );
             let image = await loadImage(content);
             // An iPhone can't draw more than 16 megapixels, and its photos can have more. Such a
             // photo is never drawn larger than that.
@@ -233,16 +263,31 @@ export const Form = ({
             );
             setDragAndDropping(false);
         }
-        const result = insertNewPicture(value, cursor, fileLinks);
+        // Preparing a picture takes a while, and the field stays open. The pictures go into the
+        // text as it is now, at the place where the caret is now.
+        const field = textarea.current;
+        const text = field ? field.value : newestValue.current;
+        const caret = Math.min(field?.selectionStart ?? cursor, text.length);
+        const result = insertNewPicture(text, caret, fileLinks);
         setValue(result.newValue);
+        // A save of the older text may still be waiting.
+        clearTimeout(draftTimer.current);
         localStorage.setItem(draftKey, result.newValue);
         setFocus();
         setCursor(result.newCursor);
+        setTimeout(
+            () =>
+                textarea.current?.setSelectionRange(
+                    result.newCursor,
+                    result.newCursor,
+                ),
+            0,
+        );
     };
 
     const onValueChange = (value: string) => {
         setValue(value);
-        clearTimeout(choresTimer);
+        clearTimeout(draftTimer.current);
         const cursor = (textarea.current?.selectionStart || 0) - 1;
         const suggestedTags = suggestTokens(cursor, value, tags, "#");
         setSuggestedTags(suggestedTags);
@@ -250,8 +295,9 @@ export const Form = ({
         setSuggestedUsers(suggestedUsers);
         const suggestedRealms = suggestTokens(cursor, value, realms, "/");
         setSuggestedRealms(suggestedRealms);
-        setChoresTimer(
-            setTimeout(() => localStorage.setItem(draftKey, value), 1500),
+        draftTimer.current = setTimeout(
+            () => localStorage.setItem(draftKey, value),
+            1500,
         );
         if (writingCallback) writingCallback(value);
     };
@@ -323,11 +369,12 @@ export const Form = ({
                     value,
                     newBlobs.length,
                     paidImages(newImages).length,
-                    !!poll,
+                    // An edit of a poll is charged for the poll again.
+                    !!poll || !!edited?.poll,
                 )) || totalCosts,
             );
         }, 1000);
-    }, [value, poll]);
+    }, [value, poll, edited?.poll]);
     React.useEffect(() => {
         // A copy: new pictures are added to it, and `urls` has to keep telling the old ones apart.
         if (urls) setTmpUrls({ ...urls });
@@ -348,8 +395,12 @@ export const Form = ({
     React.useEffect(() => setFocus(), [showTextField, focus]);
     const ref = React.useRef();
 
-    const self = document.getElementById(id);
-    if (self && self.clientHeight < self.scrollHeight) setLines(lines + 2);
+    // The field grows with its text, one step each time the form is drawn. While it is drawn
+    // anew the field in the document still has its old height, so it is only measured when it
+    // has the height this drawing knows of.
+    const self = textarea.current;
+    if (self && self.rows == lines && self.clientHeight < self.scrollHeight)
+        setLines(lines + 2);
 
     let trigger = "",
         completionList = [];
@@ -364,7 +415,6 @@ export const Form = ({
         completionList = suggestedRealms;
     }
 
-    const isRepost = repost != null && !isNaN(repost);
     const showPreview = value || isRepost;
 
     const preview = (
@@ -486,20 +536,26 @@ export const Form = ({
                                         .join("\n"),
                                 )}
                                 {formButton(<Quote />, (v) => `> ${v}`)}
+                                {/* Marked words are never taken away: a question that
+                                    is closed leaves them as they are, and what a button
+                                    adds by itself goes behind them. */}
                                 {formButton(<Link />, (v) => {
                                     const link = prompt("URL:");
-                                    if (!link) return "";
+                                    if (!link) return v;
                                     return `[${v}](${link})`;
                                 })}
-                                {formButton(<Pic />, () => {
+                                {formButton(<Pic />, (v) => {
                                     const alt = prompt("Image name");
-                                    if (!alt) return "";
+                                    if (!alt) return v;
                                     const src = prompt("URL");
-                                    if (!src) return "";
-                                    return `![${alt}](${src})`;
+                                    if (!src) return v;
+                                    return `${v}${v ? " " : ""}![${alt}](${src})`;
                                 })}
                                 {formButton(<Code />, (v) => `\`${v}\``)}
-                                {formButton(<Table />, (_) => tableTemplate)}
+                                {formButton(
+                                    <Table />,
+                                    (v) => v + tableTemplate,
+                                )}
                             </div>
                             <textarea
                                 id={id}
@@ -548,7 +604,9 @@ export const Form = ({
                             ))}
                         </div>
                     )}
-                    {!busy && completionList.length == 0 && (
+                    {/* The row with the price and SEND stays where it is while
+                        suggestions are shown above it. */}
+                    {!busy && (
                         <div className="spaced vcentered top_half_spaced">
                             <div className="vcentered max_width_col flex_ended">
                                 <div className="max_width_col"></div>
@@ -558,15 +616,14 @@ export const Form = ({
                                     data-testid="credit-cost"
                                 >{`${totalCosts}`}</code>
                                 <label
-                                    id="file_picker_label"
-                                    htmlFor="file-picker"
+                                    htmlFor={pickerId}
                                     className="action left_spaced clickable"
                                     data-testid="file-picker"
                                 >
                                     <Paperclip />
                                 </label>
                                 <input
-                                    id="file-picker"
+                                    id={pickerId}
                                     style={{ display: "none" }}
                                     type="file"
                                     multiple
@@ -580,28 +637,30 @@ export const Form = ({
                                         icon={<Bars />}
                                         pressed={!!poll}
                                         onClick={() => {
-                                            setPoll(
-                                                poll &&
-                                                    confirm("Delete the poll?")
-                                                    ? undefined
-                                                    : {
-                                                          options: [
-                                                              "Option 1",
-                                                              "Option 2",
-                                                              "...",
-                                                          ],
-                                                          votes: {},
-                                                          voters: [],
-                                                          deadline: 24,
-                                                          weighted_by_karma: {},
-                                                          weighted_by_tokens:
-                                                              {},
-                                                      },
-                                            );
+                                            // Answering no leaves the poll as it was written.
+                                            if (poll) {
+                                                if (confirm("Delete the poll?"))
+                                                    setPoll(undefined);
+                                                return;
+                                            }
+                                            setPoll({
+                                                options: [
+                                                    "Option 1",
+                                                    "Option 2",
+                                                    "...",
+                                                ],
+                                                votes: {},
+                                                voters: [],
+                                                deadline: 24,
+                                                weighted_by_karma: {},
+                                                weighted_by_tokens: {},
+                                            });
                                         }}
                                     />
                                 )}
+                                {/* A comment stays in the realm of its discussion. */}
                                 {!comment &&
+                                    !edited?.comment &&
                                     user.realms.length > 0 &&
                                     (!realm || user.realms.includes(realm)) && (
                                         <select

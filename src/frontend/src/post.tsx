@@ -29,6 +29,7 @@ import {
     expandUser,
     ArrowDown,
     failed,
+    fitsOneMessage,
     switchCall,
     openPage,
 } from "./common";
@@ -327,6 +328,7 @@ export const PostView = ({
         comment: string,
         blobs: [string, Uint8Array][],
     ) => {
+        if (!fitsOneMessage("comment", [comment], blobs)) return false;
         const result: any = await window.api.add_post(
             comment,
             blobs,

@@ -2,6 +2,7 @@ import * as React from "react";
 import { Form } from "./form";
 import {
     failed,
+    fitsOneMessage,
     getPatch,
     loadPosts,
     currentRealm,
@@ -11,7 +12,10 @@ import {
 import { Extension, Post, PostId } from "./types";
 import { filesToUrls, postMade } from "./post";
 import { wellFormed } from "./patch";
-import { showError } from "./notice";
+import { showError, showNote } from "./notice";
+
+// The app keeps this many older versions of a post and refuses an edit after that.
+const MAX_OLDER_VERSIONS = 10;
 
 export const PostSubmissionForm = ({
     id,
@@ -48,6 +52,16 @@ export const PostSubmissionForm = ({
         const optionalRealm = realm ? [realm] : [];
         if (post?.id != undefined) {
             text = wellFormed(text);
+            // A comment stays in the realm of its discussion, whatever is picked.
+            const sameRealm =
+                post.parent != undefined || (realm || "") == (post.realm || "");
+            // Nothing was changed, so nothing is sent: no price, and no older version that
+            // equals the newest one.
+            if (text == post.body && blobs.length == 0 && sameRealm) {
+                window.resetUI();
+                location.href = `#/post/${post.id}`;
+                return true;
+            }
             let patch;
             try {
                 patch = getPatch(text, post.body);
@@ -58,6 +72,17 @@ export const PostSubmissionForm = ({
                 );
                 return false;
             }
+            // The app measures a change in bytes and refuses a longer one.
+            if (
+                new TextEncoder().encode(patch).length >
+                window.backendCache.config.max_post_length
+            ) {
+                showNote(
+                    "This edit changes too much at once. Please save it in two steps.",
+                );
+                return false;
+            }
+            if (!fitsOneMessage("edit", [text, patch], blobs)) return false;
             let response: any = await window.api.edit_post(
                 post.id,
                 text,
@@ -123,6 +148,16 @@ export const PostSubmissionForm = ({
 
     if (notFound) return <NotFound />;
     if (id != undefined && !isNaN(id) && !post) return null;
+    // Said before anything is written, not after SEND.
+    if (post && post.patches.length >= MAX_OLDER_VERSIONS)
+        return (
+            <div className="spaced top_spaced">
+                <div className="banner vertically_spaced">
+                    This post was edited {MAX_OLDER_VERSIONS} times, which is
+                    the most a post can be. It can't be changed any more.
+                </div>
+            </div>
+        );
 
     return (
         <div className="spaced top_spaced">
@@ -134,6 +169,12 @@ export const PostSubmissionForm = ({
                 expanded={true}
                 repost={repost}
                 realmArg={post?.realm || currentRealm()}
+                edited={
+                    post && {
+                        poll: !!post.extension && "Poll" in post.extension,
+                        comment: post.parent != undefined,
+                    }
+                }
             />
             <h3>Tips</h3>
             <ul className="running_text">
