@@ -42,6 +42,28 @@ pub fn load() {
         include_bytes!("../../dist/frontend/index.js.gz").to_vec(),
     );
 
+    // Says that the app can be put on a phone's Home Screen, where an iPhone allows notifications.
+    add_asset(
+        &["/app.webmanifest"],
+        vec![(
+            "Content-Type".to_string(),
+            "application/manifest+json".to_string(),
+        )],
+        include_bytes!("../../dist/frontend/app.webmanifest").to_vec(),
+    );
+
+    // The script that shows notifications. A browser asks for it again on its own, so it's never
+    // kept longer than a visit.
+    add_asset(
+        &["/sw.js"],
+        vec![
+            ("Content-Type".to_string(), "text/javascript".to_string()),
+            ("Content-Encoding".to_string(), "gzip".to_string()),
+            ("Cache-Control".to_string(), "no-cache".to_string()),
+        ],
+        include_bytes!("../../dist/frontend/sw.js.gz").to_vec(),
+    );
+
     add_asset(
         &["/dfinity.js"],
         vec![
@@ -250,6 +272,40 @@ pub fn load() {
         .as_bytes()
         .to_vec(),
     );
+
+    // The name and the picture Internet Identity shows while somebody signs in to the app. The
+    // picture has to come from this same address.
+    #[cfg(not(feature = "staging"))]
+    let shown_name = CONFIG.name.to_string();
+    #[cfg(feature = "staging")]
+    let shown_name = format!("{} Staging", CONFIG.name);
+    add_asset(
+        &["/.well-known/ii-app-metadata"],
+        vec![
+            ("Content-Type".to_string(), "application/json".to_string()),
+            ("Cache-Control".to_string(), "public".to_string()),
+        ],
+        format!(
+            "{{\"name\":\"{}\",\"logo\":\"/_/raw/apple-touch-icon.png\"}}",
+            shown_name
+        )
+        .as_bytes()
+        .to_vec(),
+    );
+
+    // The canister that may notify our users, read by Internet Identity.
+    if !CONFIG.push_sender.is_empty() {
+        add_asset(
+            &["/.well-known/ii-notification-senders"],
+            vec![
+                ("Content-Type".to_string(), "application/json".to_string()),
+                ("Cache-Control".to_string(), "public".to_string()),
+            ],
+            format!("{{\"senders\":[\"{}\"]}}", CONFIG.push_sender)
+                .as_bytes()
+                .to_vec(),
+        );
+    }
 
     add_asset(
         &["/.well-known/ic-domains"],

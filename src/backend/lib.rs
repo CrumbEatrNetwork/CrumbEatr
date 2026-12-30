@@ -112,6 +112,10 @@ fn inspect_message() {
     if !accepted {
         return;
     }
+    // A member's devices change rarely. More changes than that are turned away here.
+    if method == "push_device" && !env::push::device_changes_left(caller, time()) {
+        return;
+    }
     let argument = call::arg_data_raw();
     if access::is_cheap_to_decode(&method, &argument)
         && (argument_size <= access::DEFAULT_ARGUMENT_SIZE

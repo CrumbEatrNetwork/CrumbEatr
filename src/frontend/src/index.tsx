@@ -31,7 +31,8 @@ import {
 import { Settings } from "./settings";
 import { ApiGenerator } from "./api";
 import { IcpWalletOnly, Welcome, WelcomeInvited } from "./wallet";
-import { loginStorage, watchSession } from "./logins";
+import { loginStorage, prepareLogin, watchSession } from "./logins";
+import { startPush } from "./push";
 import { Proposals } from "./proposals";
 import { Tokens, TransactionView, TransactionsView } from "./tokens";
 import { Whitepaper } from "./whitepaper";
@@ -622,7 +623,11 @@ AuthClient.create({
             await reloadCache();
         }, REFRESH_RATE_SECS * 1000);
         await window.reloadUser();
+        if (window.user) startPush();
     }
+    // Nobody is signed in: a device that had notifications on gets ready to renew them together
+    // with the next sign-in.
+    if (!window.principalId) prepareLogin();
     await Promise.race([
         fontsReady,
         new Promise((done) => setTimeout(done, FONTS_WAIT_MS)),

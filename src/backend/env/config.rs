@@ -14,6 +14,8 @@ pub struct Config {
     pub domains: &'static [&'static str],
     pub logo: &'static str,
     pub staging: &'static str,
+    /// The canister that hands notifications to members' devices; empty where there is none.
+    pub push_sender: &'static str,
 
     pub nns_voting_enabled: bool,
 
@@ -76,6 +78,9 @@ pub struct Config {
     pub child_canister_min_cycle_balance: u64,
 
     pub alps_min_cycle_balance: u64,
+
+    /// What the canister behind `push_sender` gets when it holds less than that.
+    pub push_sender_min_cycle_balance: u64,
 
     pub alps_surcharge_permyriad: u64,
 
@@ -175,6 +180,13 @@ pub const CONFIG: &Config = &Config {
     ],
     logo: include_str!("../../frontend/assets/logo.min.svg"),
     staging: "ky6sq-aaaaa-aaaaj-a2fsa-cai.icp0.io",
+    #[cfg(any(test, feature = "staging"))]
+    push_sender: "c363c-fiaaa-aaaaj-a7cxq-cai",
+    // Local runs have no such canister.
+    #[cfg(all(feature = "dev", not(any(test, feature = "staging"))))]
+    push_sender: "",
+    #[cfg(not(any(test, feature = "staging", feature = "dev")))]
+    push_sender: "pzwrv-caaaa-aaaaj-qstrq-cai",
 
     #[cfg(not(feature = "staging"))]
     token_symbol: "CRUMB",
@@ -262,6 +274,11 @@ pub const CONFIG: &Config = &Config {
     child_canister_min_cycle_balance: 2 * ICP_CYCLES_PER_XDR,
 
     alps_min_cycle_balance: 2 * ICP_CYCLES_PER_XDR,
+
+    #[cfg(not(feature = "staging"))]
+    push_sender_min_cycle_balance: 2 * ICP_CYCLES_PER_XDR,
+    #[cfg(feature = "staging")]
+    push_sender_min_cycle_balance: ICP_CYCLES_PER_XDR / 2,
 
     #[cfg(not(feature = "dev"))]
     alps_surcharge_permyriad: 1894,

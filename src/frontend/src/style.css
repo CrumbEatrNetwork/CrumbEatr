@@ -1666,6 +1666,11 @@ button.notice_ok {
     min-width: 6em;
 }
 
+button.notice_action {
+    display: block;
+    margin-top: 0.7em;
+}
+
 /* Shows how long a message that closes by itself stays. */
 .notice_gauge {
     height: 3px;

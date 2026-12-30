@@ -505,6 +505,7 @@ async fn create_post(
         state.settle_upload(caller, size);
         Ok::<_, String>(post_id)
     })?;
+    push::send_collected();
     if !blobs.is_empty() {
         let _call = canisters::open_call(&format!("blobs_storing_for_{}", post_id))?;
         Post::save_blobs(post_id, blobs).await?;
@@ -615,7 +616,25 @@ fn toggle_following_post() {
 #[export_name = "canister_update toggle_following_user"]
 fn toggle_following_user() {
     let followee_id: UserId = parse(&arg_data_raw());
-    mutate(|state| reply(state.toggle_following_user(caller(), followee_id)))
+    mutate(|state| reply(state.toggle_following_user(caller(), followee_id)));
+    push::send_collected();
+}
+
+/// Switches the notifications of one of the caller's devices on or off.
+#[export_name = "canister_update push_device"]
+fn push_device() {
+    let argument = arg_data_raw();
+    // Nothing larger is read, whoever calls.
+    if argument.len() > access::DEVICE_ARGUMENT_SIZE {
+        return reply(Err::<(), String>("invalid device".into()));
+    }
+    let (hash, on): (String, bool) = parse(&argument);
+    let member = caller();
+    reply(
+        read(|state| state.principal_to_user(member).map(|_| ()))
+            .ok_or_else(|| "no user found".to_string())
+            .and_then(|_| push::set_device(member, &hash, on, time())),
+    )
 }
 
 #[export_name = "canister_update toggle_following_feed"]

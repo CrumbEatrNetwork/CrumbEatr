@@ -15,10 +15,23 @@ import {
     KEY_STORAGE_DELEGATION,
     KEY_STORAGE_KEY,
 } from "@dfinity/auth-client";
-import { DelegationIdentity, Ed25519KeyIdentity } from "@dfinity/identity";
+import {
+    DelegationChain,
+    DelegationIdentity,
+    ECDSAKeyIdentity,
+    Ed25519KeyIdentity,
+    isDelegationValid,
+} from "@dfinity/identity";
 import { II_URL, II_DERIVATION_URL, MAINNET_MODE, CANISTER_ID } from "./env";
 import { ApiGenerator } from "./api";
 import { showError, showImportant, showNote } from "./notice";
+import {
+    endPush,
+    prepareSignIn,
+    pushState,
+    signInWithPush,
+    wipePush,
+} from "./push";
 
 const isSecurePassword = (password: string): boolean =>
     /^(?=.*?[A-Z])(?=.*?[0-9])(?=.*?[!@#$%^&*()_+\-=[\]{};':"\\|,.<>/?]).{8,}$/.test(
@@ -92,7 +105,7 @@ export const authMethods = [
         icon: <Infinity />,
         label: "INTERNET IDENTITY",
         description: "Enter with Internet Identity — your decentralized key",
-        login: () => {
+        login: (confirmationRequired?: boolean) => {
             if (
                 (location.href.includes(".raw") ||
                     location.href.includes("share.")) &&
@@ -103,6 +116,10 @@ export const authMethods = [
                 location.href = location.href.replace(".raw", "");
                 return null;
             }
+            // A device that had notifications on renews them with the same visit to Internet
+            // Identity. Not for somebody who is joining.
+            if (!confirmationRequired && signInWithPush(storeLogin))
+                return null;
             window.authClient.login({
                 onSuccess: () => location.reload(),
                 identityProvider: II_URL,
@@ -121,7 +138,8 @@ export const authMethods = [
 export const loginStorage = (): AuthClientStorage => {
     const storage = new IdbStorage();
     let key: any = null;
-    return {
+    tabLogin = {
+        key: () => key,
         get: async (name) => {
             const value = await storage.get<any>(name);
             if (name == KEY_STORAGE_KEY) key = value;
@@ -135,12 +153,56 @@ export const loginStorage = (): AuthClientStorage => {
         },
         remove: (name) => storage.remove(name),
     };
+    return tabLogin;
 };
+
+// This tab's stored login, for a sign-in that arrives together with the one for notifications
+// (push.ts) and not through the sign-in library's own window.
+let tabLogin: (AuthClientStorage & { key: () => any }) | null = null;
+
+// The public key of this tab's login key, the way Internet Identity takes it.
+const loginKey = async (): Promise<Uint8Array | null> => {
+    const pair = tabLogin?.key();
+    if (!pair || typeof pair != "object") return null;
+    const identity = await ECDSAKeyIdentity.fromKeyPair(pair);
+    return new Uint8Array(identity.getPublicKey().toDer());
+};
+
+// Keeps a sign-in that Internet Identity made for this tab's login key, the way the sign-in
+// library keeps its own. It is read the way that library will read it, and only kept when it is
+// for this tab's key and still runs. The page is loaded again after it, as after every sign-in.
+const storeLogin = async (login: unknown) => {
+    const key = await loginKey();
+    const chain = DelegationChain.fromJSON(JSON.stringify(login));
+    const last = chain.delegations[chain.delegations.length - 1];
+    const made = last ? new Uint8Array(last.delegation.pubkey) : null;
+    if (
+        !tabLogin ||
+        !key ||
+        !made ||
+        made.length != key.length ||
+        !made.every((byte, i) => byte == key[i]) ||
+        !isDelegationValid(chain)
+    )
+        throw new Error("That sign-in could not be used. Please try again.");
+    await tabLogin.set(KEY_STORAGE_DELEGATION, JSON.stringify(chain.toJSON()));
+};
+
+// Called while somebody without a sign-in looks at the app.
+export const prepareLogin = () => prepareSignIn(loginKey);
 
 // This value changes on every logout, so that all other open tabs notice it.
 const LAST_LOGOUT_KEY = "LAST_LOGOUT";
 
 export const logout = async () => {
+    // Notifications on this device end with the sign-in. Nothing here may hold up the sign-out.
+    if (pushState())
+        await Promise.race([
+            endPush().catch(() => undefined),
+            new Promise((resolve) => setTimeout(resolve, 8000)),
+        ]);
+    // Whatever became of that, the sign-in for notifications does not stay on this device.
+    await wipePush();
     // The password login of the development mode
     localStorage.removeItem("IDENTITY");
     try {
@@ -192,6 +254,9 @@ export const LoginMasks = ({
     confirmationRequired?: boolean;
 }) => {
     const [mask, setMask] = React.useState<JSX.Element>();
+    React.useEffect(() => {
+        prepareLogin();
+    }, []);
     if (mask) return mask;
     const inviteMode = confirmationRequired;
     const methods = inviteMode ? authMethods.slice(1) : authMethods;

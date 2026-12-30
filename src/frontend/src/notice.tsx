@@ -16,7 +16,11 @@ type Item = {
     // How often the same message arrived while this one was shown.
     repeats: number;
     waiting: (() => void)[];
+    // A small message can offer one thing to do. Pressing its button closes the message.
+    action?: Action;
 };
+
+type Action = { label: string; run: () => void };
 
 const LABELS: { [kind in Kind]: string } = {
     error: "ERROR",
@@ -125,6 +129,19 @@ const Small = ({ item }: { item: Item }) => {
             <div className="notice_body">
                 <Label kind={item.kind} />
                 <Text text={item.text} />
+                {item.action && (
+                    <button
+                        className="active notice_action"
+                        data-testid="notice-action"
+                        onClick={() => {
+                            const { run } = item.action as Action;
+                            close(item.id);
+                            run();
+                        }}
+                    >
+                        {item.action.label}
+                    </button>
+                )}
                 {item.kind == "done" && (
                     <div
                         key={run}
@@ -240,7 +257,12 @@ const mount = () => {
     );
 };
 
-const show = (message: unknown, kind: Kind, important: boolean) =>
+const show = (
+    message: unknown,
+    kind: Kind,
+    important: boolean,
+    action?: Action,
+) =>
     new Promise<void>((resolve) => {
         // The label says what kind of message it is.
         const text = String(message).replace(/^Error: /, "");
@@ -274,6 +296,7 @@ const show = (message: unknown, kind: Kind, important: boolean) =>
                         important,
                         repeats: 0,
                         waiting: [resolve],
+                        action,
                     },
                 ];
             }
@@ -293,6 +316,15 @@ export const showNote = (message: unknown) => {
 };
 export const showDone = (message: unknown) => {
     show(message, "done", false);
+};
+
+// A note with one thing to do. `run` is called from the press itself.
+export const showAction = (
+    message: unknown,
+    label: string,
+    run: () => void,
+) => {
+    show(message, "note", false, { label, run });
 };
 
 // A message about funds or the account itself. The promise resolves when it was closed.

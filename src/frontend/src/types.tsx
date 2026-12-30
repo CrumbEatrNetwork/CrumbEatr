@@ -1,6 +1,7 @@
 import { Backend } from "./api";
 import { Root } from "react-dom/client";
 import { AuthClient } from "@dfinity/auth-client";
+import { PushAddon } from "./push";
 
 export type PostId = number;
 export type UserId = number;
@@ -258,6 +259,7 @@ declare global {
         api: Backend;
         mainnet_api: Backend;
         principalId: string;
+        cePush?: PushAddon;
         realm: string;
         user: User;
         scrollUpButton: HTMLElement;
@@ -349,6 +351,7 @@ declare global {
                 reactions: [number, number][];
                 token_decimals: number;
                 domains: string[];
+                push_sender: string;
                 reporting_penalty_post: number;
                 reporting_penalty_misbehaviour: number;
             };

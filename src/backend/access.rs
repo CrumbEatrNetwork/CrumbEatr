@@ -28,6 +28,9 @@ pub const DEFAULT_ARGUMENT_SIZE: usize = 4 * KB;
 /// 350 bytes. See `is_cheap_to_decode` for the reason to keep it small.
 const TOKEN_ARGUMENT_SIZE: usize = 2 * KB;
 
+/// A device's hash and a yes or no.
+pub const DEVICE_ARGUMENT_SIZE: usize = 128;
+
 /// Read-only methods. They are free if called as queries, but are not supposed to be executed as
 /// updates, because the canister would have to pay for it.
 pub const QUERIES: &[&str] = &[
@@ -142,6 +145,7 @@ fn max_argument_size(method: &str) -> usize {
         // All versions of the post
         "delete_post" => 1300 * KB,
         "add_post_blob" => CONFIG.max_blob_size_bytes + KB,
+        "push_device" => DEVICE_ARGUMENT_SIZE,
         "set_avatar" => CONFIG.max_avatar_size_bytes + KB,
         // Unicode characters can have a size of multiple bytes.
         "add_post_data" => 4 * CONFIG.max_post_length + 8 * KB,

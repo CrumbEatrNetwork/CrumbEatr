@@ -39,7 +39,8 @@ const frontendDirectory = "frontend";
 
 const asset_entry = path.join("src", frontendDirectory, "src", "index.html");
 
-module.exports = {
+const app = {
+    name: "app",
     target: "web",
     mode: isDevelopment ? "development" : "production",
     entry: {
@@ -197,3 +198,40 @@ module.exports = {
         liveReload: true,
     },
 };
+
+// The script for notifications (/sw.js). A browser runs it on its own, apart from the page, so it
+// has to be one file that needs no other.
+const notifications = {
+    name: "notifications",
+    // Built after the app, whose build empties the folder first.
+    dependencies: ["app"],
+    target: "webworker",
+    mode: app.mode,
+    entry: {
+        sw: path.join(__dirname, "src", frontendDirectory, "src", "sw.js"),
+    },
+    devtool: false,
+    optimization: {
+        minimize: !isDevelopment,
+        minimizer: app.optimization.minimizer,
+        splitChunks: false,
+        runtimeChunk: false,
+    },
+    output: {
+        filename: "[name].js",
+        path: app.output.path,
+        clean: false,
+    },
+    plugins: [
+        new webpack.EnvironmentPlugin({
+            NODE_ENV: "development",
+            DFX_NETWORK: NETWORK,
+            ...canisterEnvVariables,
+        }),
+        // Never in more than one file.
+        new webpack.optimize.LimitChunkCountPlugin({ maxChunks: 1 }),
+    ],
+};
+
+// The development server serves the app only.
+module.exports = (env = {}) => (env.WEBPACK_SERVE ? app : [app, notifications]);

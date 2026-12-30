@@ -33,6 +33,7 @@ pub mod invoices;
 pub mod memory;
 pub mod post;
 pub mod proposals;
+pub mod push;
 pub mod reports;
 pub mod search;
 pub mod storage;
@@ -2028,6 +2029,21 @@ impl State {
             }
         }
 
+        // The canister that hands notifications to members' devices, where there is one. It is
+        // not controlled from here, so it is asked for its balance itself, like ALPS.
+        if let Some(sender) = push::sender() {
+            match canisters::top_up(sender, CONFIG.push_sender_min_cycle_balance, false).await {
+                Ok(canisters::TopUp::Done) => topped_up.push(sender),
+                Ok(canisters::TopUp::Postponed) => State::log_postponed_refill(sender),
+                Ok(canisters::TopUp::NotNeeded) => {}
+                Err(err) => mutate(|state| {
+                    state
+                        .logger
+                        .error(format!("Notification sender top-up failed: {}", err))
+                }),
+            }
+        }
+
         if !topped_up.is_empty() {
             mutate(|state| {
                 state.logger.debug(format!(
@@ -3776,6 +3792,14 @@ impl State {
                     "@{} followed you ({}, `{}` followers)",
                     name, about, num_followers
                 ));
+                push::collect(
+                    followee.principal,
+                    "follow",
+                    &name,
+                    String::new(),
+                    format!("/#/user/{}", name),
+                    format!("follow-{}", user_id),
+                );
             }
         } else {
             followee.followers.remove(&user_id);

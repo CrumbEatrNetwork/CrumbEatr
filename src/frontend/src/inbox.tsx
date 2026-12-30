@@ -23,6 +23,30 @@ const clearNotifications = (ids: number[]) => {
     });
 };
 
+// For a notification that was read some other way, by a tap on the device for example: closes the
+// entries about the place the tap led to, which is a post, a thread or a member's page.
+export const closeNotificationsAbout = (place: string) => {
+    const entries = window.user?.notifications;
+    if (!entries) return;
+    const post = place.match(/^#\/(?:post|thread)\/(\d+)$/);
+    const member = place.match(/^#\/user\/([A-Za-z0-9]+)$/);
+    const ids = Object.keys(entries)
+        .map(Number)
+        .filter((id) => {
+            const [message, read] = entries[id];
+            if (read) return false;
+            if (post && "NewPost" in message)
+                return message.NewPost[1] == Number(post[1]);
+            if (member && "Generic" in message)
+                return message.Generic.startsWith(`@${member[1]} followed you`);
+            return false;
+        });
+    if (!ids.length) return;
+    clearNotifications(ids);
+    ids.forEach((id) => (entries[id][1] = true));
+    userChanged();
+};
+
 export const Inbox = () => {
     const [inbox, setInbox] = React.useState<{
         [key: string]: [Notification, boolean];

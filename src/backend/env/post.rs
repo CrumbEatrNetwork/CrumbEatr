@@ -982,6 +982,22 @@ pub fn change_realm(state: &mut State, root_post_id: PostId, new_realm: Option<S
 fn notify_about(state: &mut State, post: &Post) {
     let post_user = state.users.get(&post.user).expect("no user found");
     let user_filter = post_user.get_filter();
+    let author = post_user.name.clone();
+    // The line of the post that goes to devices. It is made once, whoever it goes to.
+    let line = std::cell::OnceCell::new();
+    let preview = || {
+        line.get_or_init(|| {
+            push::preview(
+                &post.body,
+                matches!(post.extension, Some(Extension::Poll(_))),
+            )
+        })
+        .clone()
+    };
+    // Nothing is prepared where no canister hands it on. Proposals come from other methods, which
+    // hand nothing over to devices.
+    let to_devices =
+        push::sender().is_some() && !matches!(post.extension, Some(Extension::Proposal(_)));
 
     let mut notified: HashSet<_> = HashSet::new();
     // Don't notify the author
@@ -995,6 +1011,16 @@ fn notify_about(state: &mut State, post: &Post) {
             if let Some(user) = state.users.get_mut(&parent_author) {
                 if user.accepts(post.user, &user_filter) {
                     user.notify_about_post("A new reply to your post", post.id);
+                    if to_devices {
+                        push::collect(
+                            user.principal,
+                            "reply",
+                            &author,
+                            preview(),
+                            format!("/#/thread/{}", post.id),
+                            format!("reply-{}", post.id),
+                        );
+                    }
                     notified.insert(user.id);
                 }
             }
@@ -1033,6 +1059,22 @@ fn notify_about(state: &mut State, post: &Post) {
                 .expect("no user found");
             if user.accepts(post.user, &user_filter) {
                 user.notify_about_post("You were mentioned in a post", post.id);
+                if to_devices {
+                    // A comment is shown in its thread.
+                    let page = if post.parent.is_some() {
+                        "thread"
+                    } else {
+                        "post"
+                    };
+                    push::collect(
+                        user.principal,
+                        "mention",
+                        &author,
+                        preview(),
+                        format!("/#/{}/{}", page, post.id),
+                        format!("mention-{}", post.id),
+                    );
+                }
                 notified.insert(user.id);
             }
         });

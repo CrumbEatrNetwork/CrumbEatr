@@ -6,6 +6,7 @@ import { getPublicKey } from "./logins";
 import { setTheme, CUSTOM_THEME_MIN_TOKENS, applyTheme } from "./theme";
 import { Theme } from "./types";
 import { showError, showImportant } from "./notice";
+import { PushSettings } from "./push_settings";
 
 export const Settings = ({ invite }: { invite?: string }) => {
     const user = window.user;
@@ -540,6 +541,7 @@ export const Settings = ({ invite }: { invite?: string }) => {
                             <option value="true">YES</option>
                             <option value="false">NO</option>
                         </select>
+                        {!invite && <PushSettings />}
                     </>
                 )}
                 <div className="sticky_bottom column_container">
