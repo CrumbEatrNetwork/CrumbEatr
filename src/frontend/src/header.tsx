@@ -30,32 +30,6 @@ import { Links } from "./landing";
 // @ts-ignore
 import logo from "../assets/logo.min.svg";
 
-// A string of twelve lights hanging under the logo. The colors and the blinking are in style.css.
-const holidayLights = (() => {
-    const colors = ["r", "y", "g", "b"];
-    const wire =
-        "M1 1.5" +
-        [0, 1, 2, 3, 4, 5]
-            .map((i) => ` Q${12 + 22 * i} 7 ${23 + 22 * i} 1.5`)
-            .join("");
-    const bulbs = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
-        .map((i) => {
-            const x = 6.5 + 11 * i;
-            return (
-                `<g class="bulb ${colors[i % 4]} p${i % 3}">` +
-                `<circle class="halo" cx="${x}" cy="6.76" r="3.3"/>` +
-                `<rect class="cap" x="${x - 0.75}" y="3.36" width="1.5" height="1.3" rx="0.3"/>` +
-                `<ellipse class="glass" cx="${x}" cy="6.76" rx="1.65" ry="2.15"/>` +
-                "</g>"
-            );
-        })
-        .join("");
-    return (
-        '<svg class="holiday_lights" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 134 11" aria-hidden="true">' +
-        `<path class="wire" d="${wire}"/>${bulbs}</svg>`
-    );
-})();
-
 export const Header = ({
     subtle,
     route,
@@ -153,7 +127,7 @@ export const Header = ({
                     className="left_half_spaced"
                     data-testid="home-page-link"
                     // This has to be a part of the app: raw HTML from a server could contain scripts.
-                    dangerouslySetInnerHTML={{ __html: logo + holidayLights }}
+                    dangerouslySetInnerHTML={{ __html: logo }}
                 ></a>
                 <div className="vcentered max_width_col flex_ended top_bar_buttons">
                     {!subtle && (

@@ -543,7 +543,6 @@ ul {
     justify-content: center;
     color: $text;
     height: 23px;
-    position: relative;
     min-width: 0;
 }
 
@@ -583,93 +582,81 @@ path {
     fill: $text !important;
 }
 
-/* The holiday lights under the logo: they hang below it without taking any room or clicks. */
-.holiday_lights {
-    position: absolute;
-    left: 0;
-    /* 18px under the top of a logo of full size, and in step with a smaller one. */
-    top: 50%;
-    margin-top: 4.85%;
-    width: 100%;
-    height: auto;
-    overflow: visible;
-    pointer-events: none;
-}
-
-#logo .holiday_lights .wire {
-    fill: none !important;
-    stroke: $text;
-    stroke-opacity: 0.5;
-    stroke-width: 0.6;
-}
-
-.holiday_lights .cap {
-    fill: $text;
-    fill-opacity: 0.65;
-}
-
-.holiday_lights .r {
-    color: #ff4d4d;
-}
-
-.holiday_lights .y {
+/* The countdown to New Year on the start page: gold on black in every theme. */
+.new_year {
+    position: relative;
+    margin: 1.2rem 0.6rem;
+    padding: 1.1rem 0.5rem;
+    min-height: 7.2rem;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    border-radius: 12px;
+    background: radial-gradient(circle at 50% 0, #3a2c08, #0d0b06 70%);
+    box-shadow: 0 0 0 1px #ffcf3f66;
     color: #ffcf3f;
+    text-align: center;
 }
 
-.holiday_lights .g {
-    color: #35d07f;
+.new_year_title {
+    letter-spacing: 0.18em;
+    margin-bottom: 0.5rem;
 }
 
-.holiday_lights .b {
-    color: #4db5ff;
+.new_year_time {
+    display: flex;
+    font-size: clamp(2.4rem, 12vw, 3.6rem);
+    font-weight: bold;
+    line-height: 1.1;
 }
 
-.holiday_lights .glass {
-    fill: currentColor;
-    stroke: rgba(0, 0, 0, 0.3);
-    stroke-width: 0.25;
-    animation: holiday_glass 2.4s ease-in-out infinite;
+.new_year_time > span {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
 }
 
-.holiday_lights .halo {
-    fill: currentColor;
-    opacity: 0.4;
-    animation: holiday_halo 2.4s ease-in-out infinite;
+/* Every digit has the same room, so nothing moves while the time runs. */
+.new_year_time i {
+    display: inline-block;
+    width: 0.68em;
+    font-style: normal;
+    text-align: center;
 }
 
-.holiday_lights .p1 .glass,
-.holiday_lights .p1 .halo {
-    animation-delay: -0.8s;
+.new_year_time small {
+    font-size: 0.65rem;
+    font-weight: normal;
+    letter-spacing: 0.12em;
+    opacity: 0.75;
 }
 
-.holiday_lights .p2 .glass,
-.holiday_lights .p2 .halo {
-    animation-delay: -1.6s;
+.new_year_wish {
+    font-size: clamp(1.6rem, 8vw, 2.6rem);
+    font-weight: bold;
 }
 
-@keyframes holiday_glass {
+.new_year .spark {
+    position: absolute;
+    line-height: 1;
+    animation: new_year_spark 2.1s ease-in-out infinite;
+}
+
+@keyframes new_year_spark {
     0%,
     100% {
         opacity: 1;
+        transform: scale(1);
     }
     50% {
-        opacity: 0.35;
-    }
-}
-
-@keyframes holiday_halo {
-    0%,
-    100% {
-        opacity: 0.4;
-    }
-    50% {
-        opacity: 0;
+        opacity: 0.1;
+        transform: scale(0.5);
     }
 }
 
 @media (prefers-reduced-motion: reduce) {
-    .holiday_lights .glass,
-    .holiday_lights .halo {
+    .new_year .spark {
         animation: none;
     }
 }

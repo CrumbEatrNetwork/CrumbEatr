@@ -5,6 +5,76 @@ import { bigScreen, currentRealm, Loading, NotFound } from "./common";
 import { New, User, Bars, Gem, Infinity, Document, Fire, Realm } from "./icons";
 import { PostId } from "./types";
 
+// Counts down to New Year by the member's own clock, shows a wish for two days, then nothing.
+const HOUR = 60 * 60;
+const secondsLeft = () =>
+    Math.ceil((new Date(2027, 0, 1).getTime() - Date.now()) / 1000);
+// From the left and from the top in percent, size in rem, start of the twinkling in seconds.
+const SPARKS = [
+    [4, 14, 1.3, 0],
+    [12, 66, 0.8, 0.7],
+    [21, 20, 0.7, 1.4],
+    [78, 16, 0.8, 0.4],
+    [86, 68, 1.1, 1.1],
+    [93, 24, 0.7, 1.8],
+];
+
+const NewYear = () => {
+    const [left, setLeft] = React.useState(secondsLeft);
+    const shown = left < 100 * HOUR && left > -48 * HOUR;
+    React.useEffect(() => {
+        if (!shown) return;
+        const timer = setInterval(() => setLeft(secondsLeft()), 250);
+        return () => clearInterval(timer);
+    }, [shown]);
+    if (!shown) return null;
+    return (
+        <div className="new_year" data-testid="new-year">
+            {SPARKS.map(([x, y, size, delay], i) => (
+                <span
+                    key={i}
+                    className="spark"
+                    aria-hidden="true"
+                    style={{
+                        left: `${x}%`,
+                        top: `${y}%`,
+                        fontSize: `${size}rem`,
+                        animationDelay: `-${delay}s`,
+                    }}
+                >
+                    ✦
+                </span>
+            ))}
+            {left > 0 ? (
+                <>
+                    <span className="new_year_title">2027 STARTS IN</span>
+                    <span className="new_year_time">
+                        <TimePart value={left / HOUR} label="HOURS" />:
+                        <TimePart value={(left / 60) % 60} label="MINUTES" />:
+                        <TimePart value={left % 60} label="SECONDS" />
+                    </span>
+                </>
+            ) : (
+                <span className="new_year_wish">HAPPY NEW YEAR! 🥂</span>
+            )}
+        </div>
+    );
+};
+
+const TimePart = ({ value, label }: { value: number; label: string }) => (
+    <span>
+        <span>
+            {String(Math.floor(value))
+                .padStart(2, "0")
+                .split("")
+                .map((digit, i) => (
+                    <i key={i}>{digit}</i>
+                ))}
+        </span>
+        <small>{label}</small>
+    </span>
+);
+
 export const Landing = () => {
     const user = window.user;
     const realm = currentRealm();
@@ -93,6 +163,7 @@ export const Landing = () => {
             )}
             {!user && <Links />}
             <Search />
+            {!realm && <NewYear />}
             <TagCloud
                 size={bigScreen() ? 60 : 30}
                 heartbeat={feed}
