@@ -10,6 +10,7 @@ import {
 import remarkGfm from "remark-gfm";
 import { BlogTitle } from "./types";
 import { previewImg } from "./image_preview";
+import { newYearColors } from "./theme";
 
 export const CUT = "\n\n\n\n";
 
@@ -738,6 +739,7 @@ const YouTube = ({ id, preview }: { id: string; preview?: boolean }) => {
 };
 
 const darkTheme = () => {
+    if (newYearColors()) return true;
     const settings = window.user?.settings;
     if (!settings?.theme) return true;
     if (settings.theme == "custom") return settings.x_embed_theme != "light";

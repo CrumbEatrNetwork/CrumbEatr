@@ -70,6 +70,20 @@ const themes: { [name: string]: Theme } = {
     },
 };
 
+// Everybody sees these colors until a day after New Year, by the clock of the device. The chosen
+// themes stay stored and come back by themselves.
+const NEW_YEAR_THEME: Theme = {
+    text: "#EBEBEB",
+    background: "#000000",
+    code: "#C4BC00",
+    clickable: "#D19D01",
+    accent: "#FDC700",
+};
+const newYearLeft = () => new Date(2027, 0, 2).getTime() - Date.now();
+export const newYearColors = () =>
+    newYearLeft() > 0 && newYearLeft() < 5 * 24 * 60 * 60 * 1000;
+let newYearEnd: any;
+
 const isColor = (value: any) =>
     typeof value == "string" && /^(#[0-9a-f]{3,8}|[a-z]{1,30})$/i.test(value);
 
@@ -105,7 +119,12 @@ const palette = (theme: Theme): { [name: string]: string } => {
 };
 
 export const applyTheme = (theme?: Theme) => {
-    const colors = palette(theme || themes["black"]);
+    clearTimeout(newYearEnd);
+    if (newYearColors())
+        newYearEnd = setTimeout(() => applyTheme(theme), newYearLeft() + 1000);
+    const colors = palette(
+        newYearColors() ? NEW_YEAR_THEME : theme || themes["black"],
+    );
     const styleNode = document.getElementById("style");
     if (!styleNode) return;
     styleNode.innerText = template.replace(

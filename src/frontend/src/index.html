@@ -266,7 +266,7 @@
             .crumbs i,
             .crumbs b {
                 position: absolute;
-                background: var(--sign, #75fba5);
+                background: var(--sign, var(--start_sign, #75fba5));
             }
             .crumbs i {
                 top: 0.3em;
@@ -426,6 +426,17 @@
                 fill: #edf0ef;
             }
         </style>
+        <script>
+            // The waiting sign in the New Year colors, as long as the app has them (theme.ts).
+            (function () {
+                var left = new Date(2027, 0, 2).getTime() - Date.now();
+                if (left > 0 && left < 5 * 24 * 60 * 60 * 1000)
+                    document.documentElement.style.setProperty(
+                        "--start_sign",
+                        "#FDC700",
+                    );
+            })();
+        </script>
     </head>
     <body>
         <div id="upgrade_banner" class="banner vertically_spaced"></div>

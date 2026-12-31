@@ -10,7 +10,12 @@ import {
 import { cropSquareToJpeg, loadFile } from "./form";
 import { User, UserFilter } from "./types";
 import { getPublicKey } from "./logins";
-import { setTheme, CUSTOM_THEME_MIN_TOKENS, applyTheme } from "./theme";
+import {
+    setTheme,
+    CUSTOM_THEME_MIN_TOKENS,
+    applyTheme,
+    newYearColors,
+} from "./theme";
 import { Theme } from "./types";
 import { showError, showImportant } from "./notice";
 import { PushSettings } from "./push_settings";
@@ -367,6 +372,12 @@ export const Settings = ({ invite }: { invite?: string }) => {
                     <option value="midnight">MIDNIGHT</option>
                     <option value="custom">CUSTOM</option>
                 </select>
+                {newYearColors() && (
+                    <div className="bottom_spaced">
+                        Everyone sees the New Year colors until January 2. Your
+                        own theme comes back by itself.
+                    </div>
+                )}
                 {customThemeError && (
                     <div
                         className="banner vertically_spaced"
