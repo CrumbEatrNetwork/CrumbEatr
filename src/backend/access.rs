@@ -823,6 +823,72 @@ mod tests {
     }
 
     #[test]
+    fn test_queries_with_posts_use_the_filters() {
+        let queries = include_str!("queries.rs");
+        let mut with_posts = vec![];
+        for part in queries.split("\n#[export_name = \"canister_query ").skip(1) {
+            let (method, code) = part.split_once('"').unwrap();
+            let code = code.split_once("\n}\n").unwrap().0;
+            let loads_posts = [
+                "Post::get(",
+                ".posts(",
+                "_posts(state",
+                "_posts(realm",
+                ".realms_posts(",
+                ".last_posts(",
+                ".posts_by_tags(",
+                ".personal_feed(",
+                ".thread(",
+            ]
+            .iter()
+            .any(|call| code.contains(call));
+            if !loads_posts {
+                continue;
+            }
+            with_posts.push(method);
+            // The stored polls would name everybody who voted anonymously.
+            assert!(
+                code.contains("reply_posts(") && !code.contains(" reply("),
+                "{} has to use reply_posts",
+                method
+            );
+            // Posts of blocked users don't show anywhere but on the page with all proposals.
+            assert!(
+                method == "proposals"
+                    || [
+                        "blacklist_filter(",
+                        "tab_filter(",
+                        ".can_open(",
+                        ".personal_feed("
+                    ]
+                    .iter()
+                    .any(|filter| code.contains(filter)),
+                "{} doesn't filter blocked users",
+                method
+            );
+        }
+        with_posts.sort_unstable();
+        assert_eq!(
+            with_posts,
+            [
+                "hot_posts",
+                "hot_realm_posts",
+                "journal",
+                "last_posts",
+                "personal_feed",
+                "posts",
+                "posts_by_tags",
+                "proposals",
+                "realms_posts",
+                "rewarded_posts",
+                "thread",
+                "user_posts",
+                "user_tags"
+            ]
+        );
+    }
+
+    #[test]
     fn test_every_query_is_protected() {
         let queries = include_str!("queries.rs");
         let mut methods = exported_methods(queries, "#[export_name = \"canister_query ");

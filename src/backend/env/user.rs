@@ -195,6 +195,75 @@ impl User {
             && (self.followees.contains(&user_id) || filter.passes(&self.filters.noise))
     }
 
+    fn controls(&self, state: &State, realm_id: &RealmId) -> bool {
+        state
+            .realms
+            .get(realm_id)
+            .is_some_and(|realm| realm.controllers.contains(&self.id))
+    }
+
+    /// Returns the test for the posts in the tabs of the home page, or of the realm that is open.
+    /// Whom and what the user blocked or muted stays out. An open realm doesn't count as muted, the
+    /// noise filter is for the home page only, and controllers see everything in their own realm.
+    /// Make it once per request: it prepares the muted hashtags, they are compared without capitals.
+    pub fn tab_filter<'a>(
+        &'a self,
+        state: &'a State,
+        open_realm: Option<&RealmId>,
+    ) -> impl Fn(&Post) -> bool + 'a {
+        let open_realm = open_realm.cloned();
+        let in_own_realm = open_realm
+            .as_ref()
+            .is_some_and(|realm_id| self.controls(state, realm_id));
+        let muted_tags: BTreeSet<_> = self
+            .filters
+            .tags
+            .iter()
+            .map(|tag| tag.to_lowercase())
+            .collect();
+        move |post: &Post| {
+            if post.user == self.id || in_own_realm {
+                return true;
+            }
+            let muted = self.filters.users.contains(&post.user)
+                || !muted_tags.is_empty()
+                    && post
+                        .tags
+                        .iter()
+                        .any(|tag| muted_tags.contains(&tag.to_lowercase()))
+                || post
+                    .realm
+                    .as_ref()
+                    .is_some_and(|id| self.filters.realms.contains(id) && post.realm != open_realm);
+            !muted
+                && !self.blacklist.contains(&post.user)
+                && (open_realm.is_some()
+                    || state
+                        .users
+                        .get(&post.user)
+                        .is_none_or(|author| self.accepts(author.id, &author.get_filter())))
+        }
+    }
+
+    /// Arbiters have to see the posts of a reported user to be able to vote, also if they blocked
+    /// them.
+    pub fn judges(&self, user: &User) -> bool {
+        self.arbiter && user.report.as_ref().is_some_and(|report| !report.closed)
+    }
+
+    /// Whether the post is shown to the user who opens it or its discussion. Posts of blocked people
+    /// aren't, unless the user has to judge them: as a controller of their realm, as a voter on a
+    /// proposal, or as an arbiter if the post was reported.
+    pub fn can_open(&self, state: &State, post: &Post) -> bool {
+        !self.blacklist.contains(&post.user)
+            || matches!(post.extension, Some(Extension::Proposal(_)))
+            || post
+                .realm
+                .as_ref()
+                .is_some_and(|realm_id| self.controls(state, realm_id))
+            || self.arbiter && post.report.as_ref().is_some_and(|report| !report.closed)
+    }
+
     pub fn get_filter(&self) -> UserFilter {
         UserFilter {
             age_days: (time() - self.timestamp) / DAY,
@@ -363,16 +432,25 @@ impl User {
                 }
             },
             "tag" => {
-                if value.len() > CONFIG.max_tag_length {
+                let tag = value.to_lowercase();
+                // Mutes are stored the way they were typed. The same hashtag can be there in several
+                // spellings, all of them go at once.
+                let mutes = self.filters.tags.len();
+                self.filters
+                    .tags
+                    .retain(|muted| muted.to_lowercase() != tag);
+                if self.filters.tags.len() < mutes {
+                    return Ok(());
+                }
+                // Hashtags of posts are limited in characters too.
+                if value.chars().count() > CONFIG.max_tag_length {
                     return Err("tag too long".into());
                 }
-                if self.filters.tags.len() >= 1000 && !self.filters.tags.contains(&value) {
+                if mutes >= 1000 {
                     return Err("too many filtered tags".into());
                 }
-                if !self.filters.tags.remove(&value) {
-                    self.filters.tags.insert(value.clone());
-                    self.feeds.retain(|feed| !feed.contains(&value));
-                }
+                self.feeds.retain(|feed| !feed.contains(&tag));
+                self.filters.tags.insert(value);
                 Ok(())
             }
             "realm" => {
@@ -451,9 +529,10 @@ impl User {
             return Err("feed size limit exceeded".to_string());
         }
 
-        if let Some(tag) = tags.iter().next() {
-            self.filters.tags.remove(tag);
-        }
+        // A muted hashtag would keep hiding what the user wants to follow now.
+        self.filters
+            .tags
+            .retain(|muted| !tags.contains(&muted.to_lowercase()));
 
         self.feeds.push(tags);
         Ok(true)
@@ -465,28 +544,28 @@ impl User {
         page: usize,
         offset: PostId,
     ) -> Box<dyn Iterator<Item = &'a Post> + 'a> {
+        let wanted = self.tab_filter(state, None);
         Box::new(
             state
                 .last_posts(None, offset, self.timestamp, false)
                 .filter(move |post| {
-                    !post.is_deleted()
-                        && post.parent.is_none()
-                        && !post.matches_filters(&self.filters)
-                        && post
-                            .realm
-                            .as_ref()
-                            .map(|realm_id| {
-                                self.show_posts_in_realms || self.realms.contains(realm_id)
-                            })
-                            .unwrap_or(true)
+                    post.realm
+                        .as_ref()
+                        .map(|realm_id| self.show_posts_in_realms || self.realms.contains(realm_id))
+                        .unwrap_or(true)
                 })
                 .filter(move |post| {
                     if self.followees.contains(&post.user) {
                         return true;
                     }
+                    if self.feeds.is_empty() {
+                        return false;
+                    }
                     let lc_tags: BTreeSet<_> = post.tags.iter().map(|t| t.to_lowercase()).collect();
                     covered_by_feeds(&self.feeds, &lc_tags, false).is_some()
                 })
+                // Following somebody or a hashtag doesn't outweigh a block or a mute.
+                .filter(move |post| wanted(post))
                 .skip(page * CONFIG.feed_page_size)
                 .take(CONFIG.feed_page_size),
         )
@@ -818,6 +897,7 @@ mod tests {
     use super::*;
     use crate::env::tests::pr;
     use crate::tests::{create_user, insert_balance};
+    use crate::STATE;
 
     // Guards the upgrade path: a pre-avatar stable-memory record has no `avatar` key in its
     // cbor map. Without #[serde(default)] on User.avatar, post_upgrade deserialization would
@@ -840,6 +920,161 @@ mod tests {
         let trimmed = serde_cbor::to_vec(&value).unwrap();
         let restored: User = serde_cbor::from_slice(&trimmed).unwrap();
         assert_eq!(restored.avatar, None);
+    }
+
+    #[test]
+    fn test_who_sees_a_post() {
+        STATE.with(|cell| cell.replace(Default::default()));
+        mutate(|state| {
+            state.memory.init_test_api();
+            let author = create_user(state, pr(0));
+            let reader = create_user(state, pr(1));
+            let controller = create_user(state, pr(2));
+            let arbiter = create_user(state, pr(3));
+            state.users.get_mut(&arbiter).unwrap().arbiter = true;
+            for (name, id) in [("HERE", controller), ("THERE", author)] {
+                let realm = Realm {
+                    controllers: BTreeSet::from([id]),
+                    ..Default::default()
+                };
+                state.realms.insert(name.into(), realm);
+            }
+            assert!(state.toggle_realm_membership(pr(0), "HERE".into()));
+            let id = Post::create(
+                state,
+                "About #Abc".into(),
+                &[],
+                pr(0),
+                0,
+                None,
+                Some("HERE".into()),
+                None,
+            )
+            .unwrap();
+            // On the home page, in its realm, in another realm, opened.
+            let sees = |state: &State, user: UserId| {
+                let (user, post) = (&state.users[&user], Post::get(state, &id).unwrap());
+                let tab = |realm: Option<&str>| {
+                    user.tab_filter(state, realm.map(|name| name.to_string()).as_ref())(post)
+                };
+                [
+                    tab(None),
+                    tab(Some("HERE")),
+                    tab(Some("THERE")),
+                    user.can_open(state, post),
+                ]
+            };
+            fn toggle(state: &mut State, user: UserId, filter: &str, value: &str) {
+                let user = state.users.get_mut(&user).unwrap();
+                user.toggle_filter(filter.into(), value.into()).unwrap();
+            }
+            let author_id = author.to_string();
+            assert_eq!(sees(state, reader), [true; 4]);
+
+            for (filter, value, expected) in [
+                ("realm", "HERE", [false, true, false, true]),
+                ("tag", "aBC", [false, false, false, true]),
+                ("user", author_id.as_str(), [false, false, false, true]),
+            ] {
+                toggle(state, reader, filter, value);
+                assert_eq!(sees(state, reader), expected, "{}", filter);
+                toggle(state, reader, filter, value);
+                assert_eq!(sees(state, reader), [true; 4]);
+            }
+
+            // The noise filter is for the home page only, and people we follow pass it.
+            state.users.get_mut(&reader).unwrap().filters.noise.age_days = 10;
+            assert_eq!(sees(state, reader), [false, true, true, true]);
+            let user = state.users.get_mut(&reader).unwrap();
+            user.followees.insert(author);
+            assert_eq!(sees(state, reader), [true; 4]);
+            // Following somebody doesn't outweigh a block.
+            let user = state.users.get_mut(&reader).unwrap();
+            user.filters.noise.age_days = 0;
+            user.blacklist.insert(author);
+            assert_eq!(sees(state, reader), [false; 4]);
+
+            // Controllers see everything in their own realm.
+            state
+                .users
+                .get_mut(&controller)
+                .unwrap()
+                .blacklist
+                .insert(author);
+            toggle(state, controller, "tag", "abc");
+            toggle(state, controller, "realm", "HERE");
+            assert_eq!(sees(state, controller), [false, true, false, true]);
+
+            // Arbiters can open a reported post as long as the report is open.
+            state
+                .users
+                .get_mut(&arbiter)
+                .unwrap()
+                .blacklist
+                .insert(author);
+            assert_eq!(sees(state, arbiter), [false; 4]);
+            for (closed, expected) in [(false, true), (true, false)] {
+                Post::mutate(state, &id, |post| {
+                    post.report = Some(Report {
+                        closed,
+                        ..Default::default()
+                    });
+                    Ok(())
+                })
+                .unwrap();
+                assert_eq!(sees(state, arbiter), [false, false, false, expected]);
+                assert_eq!(sees(state, reader), [false; 4]);
+            }
+
+            // The same for the posts of a reported user.
+            for (report, expected) in [(None, false), (Some(false), true), (Some(true), false)] {
+                state.users.get_mut(&author).unwrap().report = report.map(|closed| Report {
+                    closed,
+                    ..Default::default()
+                });
+                assert_eq!(
+                    state.users[&arbiter].judges(&state.users[&author]),
+                    expected
+                );
+                assert!(!state.users[&reader].judges(&state.users[&author]));
+            }
+
+            // Everybody sees their own posts.
+            toggle(state, author, "tag", "abc");
+            toggle(state, author, "realm", "HERE");
+            assert_eq!(sees(state, author), [true; 4]);
+        });
+    }
+
+    #[test]
+    fn test_muted_hashtags() {
+        let mut user = User::new(pr(0), 0, 0, "test".into());
+        let toggle = |user: &mut User, tag: &str| user.toggle_filter("tag".into(), tag.into());
+        let tags = |user: &User| user.filters.tags.iter().cloned().collect::<Vec<_>>();
+        // All spellings go at once, a new one is stored the way it was typed.
+        user.filters.tags = BTreeSet::from(["Bitcoin".into(), "bitcoin".into()]);
+        toggle(&mut user, "BITCOIN").unwrap();
+        assert!(user.filters.tags.is_empty());
+        toggle(&mut user, "BitCoin").unwrap();
+        assert_eq!(tags(&user), ["BitCoin"]);
+
+        // Muting a hashtag ends following it, and the other way around.
+        assert!(user.toggle_following_feed(vec!["eth".into()]).unwrap());
+        assert!(user
+            .toggle_following_feed(vec!["art".into(), "bitcoin".into()])
+            .unwrap());
+        assert!(user.filters.tags.is_empty());
+        toggle(&mut user, "Bitcoin").unwrap();
+        assert_eq!(user.feeds, [BTreeSet::from(["eth".to_string()])]);
+
+        // Limited in characters like the hashtags of posts.
+        toggle(&mut user, &"ж".repeat(30)).unwrap();
+        assert!(toggle(&mut user, &"ж".repeat(31)).is_err());
+        user.filters.tags = (0..1000).map(|i| format!("Tag{}", i)).collect();
+        assert!(toggle(&mut user, "new").is_err());
+        toggle(&mut user, "tag7").unwrap();
+        assert_eq!(user.filters.tags.len(), 999);
+        toggle(&mut user, "new").unwrap();
     }
 
     #[test]

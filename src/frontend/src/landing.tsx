@@ -379,6 +379,8 @@ export const Landing = () => {
             <PostFeed
                 hold={!tagsSettled}
                 heartbeat={feed}
+                // The others are sorted by heat.
+                byId={["PERSONAL", "REALMS", "NEW"].includes(feed)}
                 refreshRateSecs={10 * 60}
                 title={title}
                 feedLoader={async (page: number, offset: PostId) => {

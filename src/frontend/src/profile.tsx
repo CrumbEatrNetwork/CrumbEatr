@@ -193,6 +193,7 @@ export const Profile = ({ handle }: { handle: string }) => {
             <PostFeed
                 title={title}
                 useList={true}
+                byId={true}
                 feedLoader={async (page: number, offset: PostId) => {
                     if (status != 1) return null;
                     if (tab == "TAGS")

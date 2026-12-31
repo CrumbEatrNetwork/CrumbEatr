@@ -242,6 +242,285 @@ fn test_unused_avatars_are_erased() {
     assert_eq!(post_image(), pictures[1]);
 }
 
+fn query(
+    pic: &PocketIc,
+    backend: CanisterId,
+    caller: Principal,
+    method: &str,
+    args: serde_json::Value,
+) -> serde_json::Value {
+    let blob = pic
+        .query_call(
+            backend,
+            caller,
+            method,
+            args.to_string().as_bytes().to_vec(),
+        )
+        .unwrap();
+    serde_json::from_slice(&blob).unwrap()
+}
+
+/// For the methods that take JSON. Some of them answer with nothing.
+fn update(
+    pic: &PocketIc,
+    backend: CanisterId,
+    caller: Principal,
+    method: &str,
+    args: serde_json::Value,
+) {
+    let blob = pic
+        .update_call(
+            backend,
+            caller,
+            method,
+            args.to_string().as_bytes().to_vec(),
+        )
+        .unwrap();
+    assert!(
+        !String::from_utf8_lossy(&blob).contains("Err"),
+        "{}",
+        method
+    );
+}
+
+#[test]
+fn test_pages_of_feeds() {
+    let (pic, backend) = setup("crumbeatr");
+    let users: Vec<Principal> = (1..=3).map(|i| Principal::from_slice(&[i; 29])).collect();
+    let ids: Vec<u64> = users
+        .iter()
+        .zip(["author", "muted", "reader"])
+        .map(|(user, name)| create_test_user(&pic, backend, *user, name))
+        .collect();
+    let reader = users[2];
+    // Everybody is in this realm from the start.
+    for user in &users {
+        update(
+            &pic,
+            backend,
+            *user,
+            "toggle_realm_membership",
+            serde_json::json!("DAO"),
+        );
+    }
+    // Every seventh post is from the muted user, so without them there are 66 posts.
+    let mut expected = vec![];
+    for i in 0..77 {
+        let muted = i % 7 == 0;
+        let realm: Option<&str> = Some("DAO");
+        let blobs: Vec<(String, Vec<u8>)> = vec![];
+        let blob = pic
+            .update_call(
+                backend,
+                users[muted as usize],
+                "add_post",
+                encode_args((
+                    format!("{} #Page", i),
+                    blobs,
+                    None::<u64>,
+                    realm,
+                    None::<Vec<u8>>,
+                ))
+                .unwrap(),
+            )
+            .unwrap();
+        let id = decode_one::<Result<u64, String>>(&blob).unwrap().unwrap();
+        if !muted {
+            expected.insert(0, id);
+        }
+    }
+    update(
+        &pic,
+        backend,
+        reader,
+        "toggle_filter",
+        serde_json::json!(["user", ids[1].to_string()]),
+    );
+    update(
+        &pic,
+        backend,
+        reader,
+        "toggle_following_feed",
+        serde_json::json!(["page"]),
+    );
+
+    type Args = fn(usize, u64) -> serde_json::Value;
+    let feeds: [(&str, Args, bool); 6] = [
+        (
+            "last_posts",
+            |page, offset| serde_json::json!(["", page, offset, true]),
+            true,
+        ),
+        (
+            "last_posts",
+            |page, offset| serde_json::json!(["DAO", page, offset, false]),
+            true,
+        ),
+        (
+            "realms_posts",
+            |page, offset| serde_json::json!([page, offset]),
+            true,
+        ),
+        (
+            "personal_feed",
+            |page, offset| serde_json::json!([page, offset]),
+            true,
+        ),
+        (
+            "hot_posts",
+            |page, offset| serde_json::json!(["", page, offset]),
+            false,
+        ),
+        (
+            "hot_posts",
+            |page, offset| serde_json::json!(["DAO", page, offset]),
+            false,
+        ),
+    ];
+    for (method, args, by_id) in feeds {
+        // By page number, like older versions of the page, and from the last post on.
+        for by_id in if by_id {
+            vec![false, true]
+        } else {
+            vec![false]
+        } {
+            let mut shown: Vec<u64> = vec![];
+            for page in 0..5 {
+                let (page, offset) = match (by_id, shown.first(), shown.last()) {
+                    (false, Some(first), _) => (page, *first),
+                    (true, _, Some(last)) => (0, *last),
+                    _ => (0, 0),
+                };
+                let posts = query(&pic, backend, reader, method, args(page, offset));
+                let posts: Vec<u64> = posts
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|post| post["id"].as_u64().unwrap())
+                    .collect();
+                for id in &posts {
+                    if !shown.contains(id) {
+                        shown.push(*id);
+                    }
+                }
+                if posts.len() < 30 {
+                    break;
+                }
+            }
+            assert_eq!(shown, expected, "{} {}", method, by_id);
+        }
+    }
+
+    // A hashtag page is opened on purpose: it also shows people that were muted, but not those
+    // that were blocked.
+    let tagged = |page: usize| {
+        query(
+            &pic,
+            backend,
+            reader,
+            "posts_by_tags",
+            serde_json::json!(["", ["PAGE"], [], page, 0]),
+        )
+        .as_array()
+        .unwrap()
+        .len()
+    };
+    assert_eq!([tagged(0), tagged(1), tagged(2)], [30, 30, 17]);
+    update(
+        &pic,
+        backend,
+        reader,
+        "toggle_blacklist",
+        serde_json::json!(ids[1]),
+    );
+    assert_eq!([tagged(0), tagged(1), tagged(2)], [30, 30, 6]);
+}
+
+#[test]
+fn test_what_others_can_read() {
+    let (pic, backend) = setup("crumbeatr");
+    let users: Vec<Principal> = (1..=4).map(|i| Principal::from_slice(&[i; 29])).collect();
+    let ids: Vec<u64> = users
+        .iter()
+        .zip(["author", "reader", "third", "fourth"])
+        .map(|(user, name)| create_test_user(&pic, backend, *user, name))
+        .collect();
+    let visitor = Principal::anonymous();
+    let post_id = add_post(&pic, backend, users[0], "Hello #World", vec![], None).unwrap();
+
+    // Blocks and mutes are only told to the user who made them, and a block to the one it's about.
+    let reader = users[1];
+    for (method, args) in [
+        ("toggle_blacklist", serde_json::json!(ids[0])),
+        ("toggle_blacklist", serde_json::json!(ids[2])),
+        (
+            "toggle_filter",
+            serde_json::json!(["user", ids[3].to_string()]),
+        ),
+        ("toggle_filter", serde_json::json!(["tag", "Secret"])),
+        ("toggle_filter", serde_json::json!(["realm", "DAO"])),
+    ] {
+        update(&pic, backend, reader, method, args);
+    }
+    let lists = |caller: Principal, args: serde_json::Value| {
+        let user = query(&pic, backend, caller, "user", args);
+        assert_eq!(user["name"], "reader");
+        assert!(user["filters"]["noise"].is_object());
+        [
+            user["blacklist"].clone(),
+            user["filters"]["users"].clone(),
+            user["filters"]["tags"].clone(),
+            user["filters"]["realms"].clone(),
+        ]
+    };
+    let list = |ids: &[u64]| serde_json::json!(ids);
+    let own = [
+        list(&[ids[0], ids[2]]),
+        list(&[ids[3]]),
+        serde_json::json!(["Secret"]),
+        serde_json::json!(["DAO"]),
+    ];
+    assert_eq!(lists(reader, serde_json::json!([])), own);
+    assert_eq!(lists(reader, serde_json::json!(["reader"])), own);
+    let none = list(&[]);
+    for (caller, blocked) in [
+        (users[0], list(&[ids[0]])),
+        (users[3], none.clone()),
+        (visitor, none.clone()),
+    ] {
+        assert_eq!(
+            lists(caller, serde_json::json!(["reader"])),
+            [blocked, none.clone(), none.clone(), none.clone()]
+        );
+    }
+
+    // The posts of a blocked user are gone from all feeds, for the others nothing changes.
+    let feeds = [
+        ("last_posts", serde_json::json!(["", 0, 0, true])),
+        ("last_posts", serde_json::json!(["", 0, 0, false])),
+        ("hot_posts", serde_json::json!(["", 0, 0])),
+        (
+            "posts_by_tags",
+            serde_json::json!(["", ["world"], [], 0, 0]),
+        ),
+        ("user_posts", serde_json::json!(["author", 0, 0])),
+        ("journal", serde_json::json!(["author", 0, 0])),
+        ("posts", serde_json::json!([post_id])),
+        ("thread", serde_json::json!(post_id)),
+    ];
+    for (method, args) in feeds {
+        let count = |caller| {
+            query(&pic, backend, caller, method, args.clone())
+                .as_array()
+                .unwrap()
+                .len()
+        };
+        assert_eq!(count(reader), 0, "{}", method);
+        assert_eq!(count(users[3]), 1, "{}", method);
+        assert_eq!(count(visitor), 1, "{}", method);
+    }
+}
+
 #[test]
 fn test_add_post() {
     let (pic, backend) = setup("crumbeatr");

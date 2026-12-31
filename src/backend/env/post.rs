@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::cell::UnsafeCell;
 use std::cmp::{Ordering, PartialOrd};
 
@@ -42,6 +43,10 @@ const FREE_IMAGE_HOST: &str = "tenor.com";
 /// The shortest and the longest duration of a poll in hours.
 const POLL_DURATION_HOURS: std::ops::RangeInclusive<u64> = 24..=7 * 24;
 const POLL_OPTIONS: std::ops::RangeInclusive<usize> = 2..=20;
+
+/// Anonymous votes are stored as numbers from here down, no user ever has one of them. The page can
+/// read numbers up to 2^53 - 1 exactly, and uses that one for a vote it shows ahead of our answer.
+const ANONYMOUS_VOTE: UserId = (1 << 53) - 2;
 
 /// Returns the URLs of all images in the markdown text that are not stored by us: `![alt](url)`,
 /// `![alt](<url>)`, `![alt](url "title")`.
@@ -309,11 +314,17 @@ impl Post {
                 }
             }
             poll.voters.insert(user_id);
-            poll.votes.entry(vote).or_default().insert(if anonymously {
-                UserId::MAX
-            } else {
-                user_id
-            });
+            let votes = poll.votes.entry(vote).or_default();
+            let mut id = user_id;
+            if anonymously {
+                // The first number this option doesn't hold yet, so that each vote counts. All
+                // options start with the same one: the numbers only say how many there are.
+                id = ANONYMOUS_VOTE;
+                while votes.contains(&id) {
+                    id -= 1;
+                }
+            }
+            votes.insert(id);
         }
         Ok(())
     }
@@ -462,9 +473,22 @@ impl Post {
         self.heat += endorsement1 + self.reposts.len() as u32 * endorsement2;
     }
 
-    pub fn heat(&self) -> u64 {
+    /// Returns the post the way the viewer gets it. Who took part in a poll is nobody else's
+    /// business: next to the open votes, the full list would name everybody who voted anonymously.
+    pub fn for_viewer(&self, viewer: Option<UserId>) -> Cow<'_, Post> {
+        let mut post = Cow::Borrowed(self);
+        if matches!(&self.extension, Some(Extension::Poll(poll)) if !poll.voters.is_empty()) {
+            if let Some(Extension::Poll(poll)) = &mut post.to_mut().extension {
+                poll.voters.retain(|id| Some(*id) == viewer);
+            }
+        }
+        post
+    }
+
+    pub fn heat(&self, now: Time) -> u64 {
         let time_left = (CONFIG.max_age_hot_post_days * DAY)
-            .saturating_sub(time().saturating_sub(self.timestamp))
+            // An edit doesn't make an old post hot again.
+            .saturating_sub(now.saturating_sub(self.timestamp()))
             / 1000000;
         self.heat as u64 * time_left
     }
@@ -567,6 +591,10 @@ impl Post {
             state.settle_upload(principal, content_size(&body, &blobs) + patch.len());
             post.patches.push((post.timestamp, patch));
             post.timestamp = timestamp;
+            // A hashtag can come with an edit.
+            if !post.tags.is_empty() {
+                state.list_post_with_tags(id);
+            }
 
             let current_realm = post.realm.clone();
 
@@ -722,7 +750,7 @@ impl Post {
             realm.last_update = timestamp;
         }
         if !post.tags.is_empty() {
-            state.posts_with_tags.push(post.id)
+            state.list_post_with_tags(post.id)
         }
         if let Some(parent_id) = post.parent {
             let result = Post::mutate(state, &parent_id, |parent_post| {
@@ -849,16 +877,6 @@ impl Post {
         if state.posts.insert(post.id, post).is_some() {
             panic!("no post should exist")
         }
-    }
-
-    pub fn matches_filters(&self, filters: &Filters) -> bool {
-        filters.users.contains(&self.user)
-            || filters.tags.intersection(&self.tags).count() > 0
-            || self
-                .realm
-                .as_ref()
-                .map(|id| filters.realms.contains(id))
-                .unwrap_or_default()
     }
 }
 
@@ -1342,6 +1360,144 @@ mod tests {
             0,
         )
         .await
+    }
+
+    #[test]
+    fn test_anonymous_votes() {
+        STATE.with(|cell| cell.replace(Default::default()));
+        mutate(|state| {
+            let users = (0..8)
+                .map(|i| create_user(state, pr(i)))
+                .collect::<Vec<_>>();
+            let options = vec!["A".into(), "B".into()];
+            let id = Post::create(
+                state,
+                "poll".into(),
+                &[],
+                pr(0),
+                0,
+                None,
+                None,
+                poll(options, 72),
+            )
+            .unwrap();
+            fn stored(state: &State, id: PostId) -> Poll {
+                match &Post::get(state, &id).unwrap().extension {
+                    Some(Extension::Poll(poll)) => poll.clone(),
+                    _ => panic!("no poll"),
+                }
+            }
+            // Older polls have this number for all anonymous votes of an option.
+            Post::mutate(state, &id, |post| {
+                if let Some(Extension::Poll(poll)) = post.extension.as_mut() {
+                    poll.votes.insert(1, BTreeSet::from([UserId::MAX]));
+                }
+                Ok(())
+            })
+            .unwrap();
+
+            // Each vote counts, and the numbers don't tell who was first.
+            for (i, vote) in [(1, 0), (2, 0), (3, 1), (4, 0)] {
+                state.vote_on_poll(pr(i), 0, id, vote, true).unwrap();
+                assert!(state.vote_on_poll(pr(i), 0, id, vote, true).is_err());
+            }
+            // An open vote can still become an anonymous one.
+            state.vote_on_poll(pr(5), 0, id, 0, false).unwrap();
+            state.vote_on_poll(pr(5), 0, id, 1, true).unwrap();
+            state.vote_on_poll(pr(6), 0, id, 0, false).unwrap();
+            let poll = stored(state, id);
+            assert_eq!(
+                poll.votes[&0],
+                BTreeSet::from([
+                    users[6],
+                    ANONYMOUS_VOTE - 2,
+                    ANONYMOUS_VOTE - 1,
+                    ANONYMOUS_VOTE
+                ])
+            );
+            assert_eq!(
+                poll.votes[&1],
+                BTreeSet::from([ANONYMOUS_VOTE - 1, ANONYMOUS_VOTE, UserId::MAX])
+            );
+            assert_eq!(poll.voters.len(), 6);
+
+            // The list of voters stays with us.
+            let voters = |viewer| {
+                let post = Post::get(state, &id).unwrap().for_viewer(viewer);
+                let json = serde_json::json!(post);
+                json["extension"]["Poll"]["voters"].clone()
+            };
+            assert_eq!(voters(None), serde_json::json!([]));
+            assert_eq!(voters(Some(users[2])), serde_json::json!([users[2]]));
+            assert_eq!(voters(Some(users[7])), serde_json::json!([]));
+            assert_eq!(stored(state, id).voters.len(), 6);
+
+            // Nothing else is different in a reply.
+            let post = Post::get(state, &id).unwrap();
+            let (mut stored, mut sent) = (
+                serde_json::json!(post),
+                serde_json::json!(post.for_viewer(None)),
+            );
+            for json in [&mut stored, &mut sent] {
+                json["extension"]["Poll"]["voters"].take();
+            }
+            assert_eq!(stored, sent);
+        });
+    }
+
+    #[actix_rt::test]
+    async fn test_hashtags_of_edited_posts() {
+        STATE.with(|cell| cell.replace(Default::default()));
+        let fan = mutate(|state| {
+            state.memory.init_test_api();
+            create_user(state, pr(0));
+            let fan = create_user(state, pr(1));
+            for body in ["plain", "#coffee", "plain", "#Coffee", "plain"] {
+                Post::create(state, body.into(), &[], pr(0), 0, None, None, None).unwrap();
+            }
+            archive_cold_posts(state, 2).unwrap();
+            fan
+        });
+        let feed = || {
+            read(|state| {
+                state
+                    .posts_by_tags(None, vec!["coffee".into()], vec![], 0)
+                    .map(|post| post.id)
+                    .collect::<Vec<_>>()
+            })
+        };
+        assert_eq!(feed(), [3, 1]);
+        // They are found at their own place, nothing moves up.
+        for id in [0, 2, 0] {
+            edit(id, "now #COFFEE", vec![], None).await.unwrap();
+        }
+        assert_eq!(feed(), [3, 2, 1, 0]);
+        edit(1, "plain", vec![], None).await.unwrap();
+        assert_eq!(feed(), [3, 2, 0]);
+        // An edit that nobody paid for changes nothing.
+        mutate(|state| {
+            let user = state.principal_to_user_mut(pr(0)).unwrap();
+            let credits = user.credits();
+            user.change_credits(credits, CreditsDelta::Minus, "")
+                .unwrap();
+        });
+        assert!(edit(4, "now #coffee", vec![], None).await.is_err());
+        assert_eq!(feed(), [3, 2, 0]);
+        read(|state| assert_eq!(state.posts_with_tags, [0, 1, 2, 3]));
+
+        // An edit doesn't make a post hot again.
+        mutate(|state| {
+            Post::mutate(state, &0, |post| {
+                post.make_hot(fan, 10_000);
+                // The last edit was a week after the post.
+                post.timestamp = WEEK;
+                assert_eq!(post.timestamp(), 0);
+                assert!(post.heat(DAY) > 0);
+                assert_eq!(post.heat(WEEK + HOUR), 0);
+                Ok(())
+            })
+            .unwrap();
+        });
     }
 
     #[actix_rt::test]

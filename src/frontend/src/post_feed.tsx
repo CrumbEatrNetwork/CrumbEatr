@@ -15,6 +15,7 @@ export const PostFeed = ({
     useList,
     journal,
     refreshRateSecs = 0,
+    byId,
     hasMore,
     hold,
 }: {
@@ -33,6 +34,9 @@ export const PostFeed = ({
     useList?: boolean;
     journal?: boolean;
     refreshRateSecs?: number;
+    // For feeds that run from the newest post to the oldest one: the next page starts at the last
+    // post shown and not at a page number, so the way to it isn't walked again each time.
+    byId?: boolean;
     // Whether more can follow a page with that many posts. Without it, a full page of the usual
     // size means that there can be more.
     hasMore?: (page: number, loaded: number) => boolean;
@@ -41,7 +45,10 @@ export const PostFeed = ({
     hold?: boolean;
 }) => {
     const [page, setPage] = React.useState(0);
-    const [offset, setOffset] = React.useState(0);
+    // The first and the last post that were read.
+    const first = React.useRef(0);
+    const last = React.useRef(0);
+    const request = React.useRef(0);
     const [posts, setPosts] = React.useState<Post[]>([]);
     const [loading, setLoading] = React.useState(true);
     const [failed, setFailed] = React.useState(false);
@@ -91,14 +98,17 @@ export const PostFeed = ({
     }, [refreshRateSecs]);
 
     const loadPage = async (page: number, background?: boolean) => {
+        const id = ++request.current;
         // A refresh in the background shows no loading indicator.
         setLoading(!background);
-        setFailed(false);
+        if (!background) setFailed(false);
         const loadedPost = await feedLoader(
-            page,
-            page == 0 ? 0 : offset,
+            byId ? 0 : page,
+            page == 0 ? 0 : byId ? last.current : first.current,
             !!includeComments,
         );
+        // Something else was asked for in the meantime, for example another tab.
+        if (id != request.current) return;
         if (!loadedPost) {
             // A refresh in the background that got no answer leaves the feed as it is.
             if (!background) {
@@ -108,17 +118,29 @@ export const PostFeed = ({
             setLoading(false);
             return;
         }
-        let nextPosts = loadedPost.map(expandUser);
-        setPosts(page == 0 ? nextPosts : posts.concat(nextPosts));
-        if (page == 0 && !background) arrive();
-        if (page == 0 && nextPosts.length > 0) setOffset(nextPosts[0].id);
-        // A full page means there can be more.
+        const nextPosts = loadedPost.map(expandUser);
+        setPosts((shown) => {
+            if (page == 0) return nextPosts;
+            // The feed can move on between two pages, so a post can arrive twice.
+            const ids = new Set(shown.map((post) => post.id));
+            return shown.concat(nextPosts.filter((post) => !ids.has(post.id)));
+        });
+        if (page == 0) {
+            setFailed(false);
+            if (!background) arrive();
+        }
+        if (nextPosts.length > 0) {
+            if (page == 0) first.current = nextPosts[0].id;
+            last.current = nextPosts[nextPosts.length - 1].id;
+        }
+        // A full page means there can be more, also if some of its posts were there already.
         setPageVlipperVisibility(
             !thread &&
                 (hasMore
                     ? hasMore(page, nextPosts.length)
                     : nextPosts.length >=
-                      window.backendCache.config.feed_page_size),
+                          window.backendCache.config.feed_page_size &&
+                      !(byId && last.current == 0)),
         );
         setLoading(false);
     };
@@ -126,6 +148,8 @@ export const PostFeed = ({
     React.useEffect(() => {
         const background = refreshBeat != lastRefresh.current;
         lastRefresh.current = refreshBeat;
+        // Who has read on keeps the place: a refresh would take the list back to its first page.
+        if (background && (loading || page > 0)) return;
         setPage(0);
         loadPage(0, background);
     }, [heartbeat, refreshBeat]);

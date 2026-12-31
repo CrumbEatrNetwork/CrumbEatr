@@ -367,6 +367,8 @@ const App = () => {
                         return await api.query("posts", posts[0].reposts);
                     return [];
                 }}
+                // They all come at once.
+                hasMore={() => false}
             />
         );
     } else if (handler == "edit") {
@@ -442,6 +444,7 @@ const App = () => {
             <PostFeed
                 refreshRateSecs={60}
                 title={<HeadBar title={title} shareLink="posts" />}
+                byId={true}
                 feedLoader={async (page: number, offset: PostId) => {
                     setTitle(title);
                     return await window.api.query(

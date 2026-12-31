@@ -791,7 +791,7 @@ const insertNewPicture = (
 };
 
 let timer: any = null;
-let tagCache: any[] = [];
+let tagCache = "";
 let tagCosts: number = 0;
 
 const costs = async (
@@ -801,9 +801,11 @@ const costs = async (
     poll: boolean,
 ) => {
     const tags = getTokens("#$", value);
-    if (tags.toString() != tagCache.toString()) {
-        tagCosts = (await window.api.query("tags_cost", tags)) || 0;
-        tagCache = tags;
+    if (tags.toString() != tagCache) {
+        const answer = await window.api.query<number>("tags_cost", tags);
+        tagCosts = answer ?? 0;
+        // Without an answer, the price is asked for again with the next change.
+        tagCache = answer == null ? "" : tags.toString();
     }
 
     const { post_cost, blob_cost, poll_cost, external_image_cost } =

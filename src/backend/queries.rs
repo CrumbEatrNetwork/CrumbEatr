@@ -163,15 +163,15 @@ fn proposals() {
     let page_size = 10;
     let page: usize = parse(&arg_data_raw());
     read(|state| {
-        reply(
+        reply_posts(
+            state,
             state
                 .proposals
                 .iter()
                 .rev()
                 .skip(page * page_size)
                 .take(page_size)
-                .filter_map(|proposal| Post::get(state, &proposal.post_id))
-                .collect::<Vec<_>>(),
+                .filter_map(|proposal| Post::get(state, &proposal.post_id)),
         )
     })
 }
@@ -288,13 +288,14 @@ fn user_posts() {
     read(|state| {
         let caller_user = state.principal_to_user(caller());
         resolve_handle(state, Some(&handle)).map(|target_user| {
-            reply(
+            let judging = caller_user.is_some_and(|user| user.judges(target_user));
+            reply_posts(
+                state,
                 target_user
                     .posts(state, offset, true)
-                    .filter(|post| blacklist_filter(caller_user, post))
+                    .filter(|post| judging || blacklist_filter(caller_user, post))
                     .skip(CONFIG.feed_page_size * page)
-                    .take(CONFIG.feed_page_size)
-                    .collect::<Vec<_>>(),
+                    .take(CONFIG.feed_page_size),
             )
         })
     });
@@ -307,14 +308,14 @@ fn rewarded_posts() {
     read(|state| {
         let caller_user = state.principal_to_user(caller());
         resolve_handle(state, Some(&handle)).map(|target_user| {
-            reply(
+            reply_posts(
+                state,
                 target_user
                     .posts(state, offset, true)
                     .filter(|post| !post.reactions.is_empty())
                     .filter(|post| blacklist_filter(caller_user, post))
                     .skip(CONFIG.feed_page_size * page)
-                    .take(CONFIG.feed_page_size)
-                    .collect::<Vec<_>>(),
+                    .take(CONFIG.feed_page_size),
             )
         })
     });
@@ -327,14 +328,14 @@ fn user_tags() {
     let tag = format!("@{}", handle);
     read(|state| {
         let user = state.principal_to_user(caller());
-        reply(
+        reply_posts(
+            state,
             state
                 .last_posts(None, offset, 0, true)
                 .filter(|post| post.body.contains(&tag))
                 .filter(|post| blacklist_filter(user, post))
                 .skip(CONFIG.feed_page_size * page)
-                .take(CONFIG.feed_page_size)
-                .collect::<Vec<_>>(),
+                .take(CONFIG.feed_page_size),
         )
     });
 }
@@ -345,6 +346,7 @@ fn user() {
     let input: Vec<String> = parse(&arg_data_raw());
     let own_profile_fetch = input.is_empty();
     mutate(|state| {
+        let viewer = state.principal_to_user(caller()).map(|user| user.id);
         let handle = input.into_iter().next();
         let user_id = match resolve_handle(state, handle.as_ref()) {
             Some(value) => value.id,
@@ -358,6 +360,14 @@ fn user() {
         } else {
             user.bookmarks.clear();
             user.notifications.clear();
+        }
+        // Whom and what a user blocked or muted is nobody else's business. The viewer only gets to
+        // know if they are blocked themselves.
+        if viewer != Some(user_id) {
+            user.blacklist.retain(|id| Some(*id) == viewer);
+            user.filters.users.clear();
+            user.filters.tags.clear();
+            user.filters.realms.clear();
         }
         reply(user);
     });
@@ -382,11 +392,11 @@ fn posts() {
     let ids: Vec<PostId> = parse(&arg_data_raw());
     read(|state| {
         let user = state.principal_to_user(caller());
-        reply(
+        reply_posts(
+            state,
             ids.into_iter()
                 .filter_map(|id| Post::get(state, &id))
-                .filter(|post| blacklist_filter(user, post))
-                .collect::<Vec<&Post>>(),
+                .filter(|post| user.is_none_or(|user| user.can_open(state, post))),
         );
     })
 }
@@ -397,73 +407,85 @@ fn journal() {
     let (handle, page, offset): (String, usize, PostId) = parse(&arg_data_raw());
     read(|state| {
         let caller_user = state.principal_to_user(caller());
-        reply(
-            state
-                .user(&handle)
-                .map(|target_user| {
-                    target_user
-                        .posts(state, offset, false)
-                        .filter(|post| !post.is_deleted() && !post.body.starts_with('@'))
-                        .filter(|post| blacklist_filter(caller_user, post))
-                        .skip(page * CONFIG.feed_page_size)
-                        .take(CONFIG.feed_page_size)
-                        .collect::<Vec<_>>()
-                })
-                .unwrap_or_default(),
+        reply_posts(
+            state,
+            state.user(&handle).into_iter().flat_map(|target_user| {
+                target_user
+                    .posts(state, offset, false)
+                    .filter(|post| !post.is_deleted() && !post.body.starts_with('@'))
+                    .filter(|post| blacklist_filter(caller_user, post))
+                    .skip(page * CONFIG.feed_page_size)
+                    .take(CONFIG.feed_page_size)
+            }),
         );
     })
 }
 
-#[export_name = "canister_query hot_realm_posts"]
-fn hot_realm_posts() {
-    query_only();
-    let (realm, page, offset): (String, usize, PostId) = parse(&arg_data_raw());
-    read(|state| {
-        let user = state.principal_to_user(caller());
-        reply(
-            state
-                .hot_posts(
-                    optional(realm),
-                    page,
-                    offset,
-                    Some(&|post: &Post| post.realm.is_some()),
-                )
-                .filter(|post| personal_filter(state, user, post))
-                .collect::<Vec<_>>(),
-        )
-    });
+/// Returns the posts to the caller. All queries with posts have to use it, see `Post::for_viewer`.
+fn reply_posts<'a>(state: &State, posts: impl Iterator<Item = &'a Post>) {
+    let viewer = state.principal_to_user(caller()).map(|user| user.id);
+    reply(
+        posts
+            .map(|post| post.for_viewer(viewer))
+            .collect::<Vec<_>>(),
+    );
 }
 
-fn personal_filter(state: &State, user: Option<&User>, post: &Post) -> bool {
-    user.map(|user| {
-        !post.matches_filters(&user.filters)
-            && state
-                .users
-                .get(&post.user)
-                .map(|author| user.accepts(author.id, &author.get_filter()))
-                .unwrap_or(true)
-    })
-    .unwrap_or(true)
+/// Returns the test for the posts in the tabs of the home page or of a realm, see `User::tab_filter`.
+/// Visitors see everything.
+fn tab_filter<'a>(
+    state: &'a State,
+    realm: Option<&RealmId>,
+    user: Option<&'a User>,
+) -> impl Fn(&Post) -> bool + 'a {
+    let wanted = user.map(|user| user.tab_filter(state, realm));
+    move |post: &Post| wanted.as_ref().is_none_or(|wanted| wanted(post))
 }
 
-/// Simple blacklist-only filter for queries where full personal_filter is too restrictive.
+/// For everything that isn't a tab: people see what they open themselves, only blocked users stay out.
 /// Takes user as parameter to avoid repeated caller() lookups per post.
 fn blacklist_filter(user: Option<&User>, post: &Post) -> bool {
     user.map(|u| !u.blacklist.contains(&post.user))
         .unwrap_or(true)
 }
 
+// In all feeds, the page is cut last: a post that is left out afterwards would make it shorter, and a
+// short page means that the feed has ended.
+
+#[export_name = "canister_query hot_realm_posts"]
+fn hot_realm_posts() {
+    query_only();
+    // The last argument is the offset of older versions of the page.
+    let (realm, page, _): (String, usize, PostId) = parse(&arg_data_raw());
+    let realm = optional(realm);
+    read(|state| {
+        let wanted = tab_filter(state, realm.as_ref(), state.principal_to_user(caller()));
+        reply_posts(
+            state,
+            state
+                .hot_posts(realm, time(), move |post| {
+                    post.realm.is_some() && wanted(post)
+                })
+                .skip(page * CONFIG.feed_page_size)
+                .take(CONFIG.feed_page_size),
+        )
+    });
+}
+
 #[export_name = "canister_query hot_posts"]
 fn hot_posts() {
     query_only();
-    let (realm, page, offset): (String, usize, PostId) = parse(&arg_data_raw());
+    // The last argument is the offset of older versions of the page.
+    let (realm, page, _): (String, usize, PostId) = parse(&arg_data_raw());
+    let realm = optional(realm);
     read(|state| {
-        let user = state.principal_to_user(caller());
-        reply(
+        let wanted = tab_filter(state, realm.as_ref(), state.principal_to_user(caller()));
+        reply_posts(
+            state,
             state
-                .hot_posts(optional(realm), page, offset, None)
-                .filter(|post| personal_filter(state, user, post))
-                .collect::<Vec<_>>(),
+                .hot_posts(realm, time(), wanted)
+                .skip(page * CONFIG.feed_page_size)
+                .take(CONFIG.feed_page_size),
         )
     });
 }
@@ -473,12 +495,14 @@ fn realms_posts() {
     query_only();
     let (page, offset): (usize, PostId) = parse(&arg_data_raw());
     read(|state| {
-        let user = state.principal_to_user(caller());
-        reply(
+        let wanted = tab_filter(state, None, state.principal_to_user(caller()));
+        reply_posts(
+            state,
             state
-                .realms_posts(caller(), page, offset)
-                .filter(|post| personal_filter(state, user, post))
-                .collect::<Vec<_>>(),
+                .realms_posts(caller(), offset)
+                .filter(|post| wanted(post))
+                .skip(page * CONFIG.feed_page_size)
+                .take(CONFIG.feed_page_size),
         )
     });
 }
@@ -487,16 +511,25 @@ fn realms_posts() {
 fn last_posts() {
     query_only();
     let (realm, page, offset, filtered): (String, usize, PostId, bool) = parse(&arg_data_raw());
+    let realm = optional(realm);
     read(|state| {
         let user = state.principal_to_user(caller());
-        reply(
+        let wanted = tab_filter(state, realm.as_ref(), user);
+        // Without a realm and a filter, this is the page with all new posts and not a tab.
+        let tab = filtered || realm.is_some();
+        reply_posts(
+            state,
             state
-                .last_posts(optional(realm), offset, 0, /* with_comments = */ false)
-                .filter(|post| blacklist_filter(user, post))
-                .filter(|post| !filtered || personal_filter(state, user, post))
+                .last_posts(realm, offset, 0, /* with_comments = */ false)
+                .filter(|post| {
+                    if tab {
+                        wanted(post)
+                    } else {
+                        blacklist_filter(user, post)
+                    }
+                })
                 .skip(page * CONFIG.feed_page_size)
-                .take(CONFIG.feed_page_size)
-                .collect::<Vec<_>>(),
+                .take(CONFIG.feed_page_size),
         )
     });
 }
@@ -508,11 +541,13 @@ fn posts_by_tags() {
         parse(&arg_data_raw());
     read(|state| {
         let user = state.principal_to_user(caller());
-        reply(
+        reply_posts(
+            state,
             state
-                .posts_by_tags(optional(realm), tags, users, page, offset)
+                .posts_by_tags(optional(realm), tags, users, offset)
                 .filter(|post| blacklist_filter(user, post))
-                .collect::<Vec<_>>(),
+                .skip(page * CONFIG.feed_page_size)
+                .take(CONFIG.feed_page_size),
         )
     });
 }
@@ -522,10 +557,13 @@ fn personal_feed() {
     query_only();
     let (page, offset): (usize, PostId) = parse(&arg_data_raw());
     read(|state| {
-        reply(match state.principal_to_user(caller()) {
-            None => Default::default(),
-            Some(user) => user.personal_feed(state, page, offset).collect::<Vec<_>>(),
-        })
+        reply_posts(
+            state,
+            state
+                .principal_to_user(caller())
+                .into_iter()
+                .flat_map(|user| user.personal_feed(state, page, offset)),
+        )
     });
 }
 
@@ -535,12 +573,12 @@ fn thread() {
     let id: PostId = parse(&arg_data_raw());
     read(|state| {
         let user = state.principal_to_user(caller());
-        reply(
+        reply_posts(
+            state,
             state
                 .thread(id)
                 .filter_map(|id| Post::get(state, &id))
-                .filter(|post| blacklist_filter(user, post))
-                .collect::<Vec<_>>(),
+                .filter(|post| user.is_none_or(|user| user.can_open(state, post))),
         )
     })
 }

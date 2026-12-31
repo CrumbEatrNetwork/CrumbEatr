@@ -64,6 +64,7 @@ export const Journal = ({ handle }: { handle: string }) => {
                 classNameArg={bigScreen() ? "journal" : undefined}
                 useList={true}
                 journal={true}
+                byId={true}
                 feedLoader={async (page: number, offset: PostId) =>
                     await window.api.query("journal", handle, page, offset)
                 }

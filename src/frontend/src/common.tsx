@@ -1208,7 +1208,7 @@ export const ReportBanner = ({
                                 }
                                 const updatedReport =
                                     domain == "post"
-                                        ? (await loadPosts([id]))[0].report
+                                        ? (await loadPosts([id]))[0]?.report
                                         : (
                                               await window.api.query<User>(
                                                   "user",

@@ -1,8 +1,28 @@
 import * as React from "react";
 import { ButtonWithLoading, userList } from "./common";
 import { Content } from "./content";
-import { Poll, Post, PostId } from "./types";
+import { Poll, Post, PostId, UserId } from "./types";
 import { showError } from "./notice";
+
+// Anonymous votes are stored as numbers that no user has: from just below
+// Number.MAX_SAFE_INTEGER down, in older polls also one that is even bigger.
+const FIRST_ANONYMOUS = 2 ** 52;
+
+const voterList = (ids: UserId[] = []) => {
+    const named = ids.filter((id) => id < FIRST_ANONYMOUS);
+    const anonymous = ids.length - named.length;
+    return (
+        <>
+            {userList(named)}
+            {anonymous > 0 && (
+                <span>
+                    {named.length > 0 && ", "}
+                    {anonymous} anonymous
+                </span>
+            )}
+        </>
+    );
+};
 
 export const PollView = ({
     poll,
@@ -117,7 +137,7 @@ export const PollView = ({
                                             className="active"
                                         ></div>
                                         <div className="small_text top_half_spaced">
-                                            {userList(data.votes[id])}
+                                            {voterList(data.votes[id])}
                                         </div>
                                     </div>
                                 </div>

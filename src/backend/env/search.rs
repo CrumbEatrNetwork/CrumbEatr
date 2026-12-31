@@ -43,19 +43,23 @@ pub fn search(state: &State, mut query: String) -> Vec<SearchResult> {
                          body,
                          ..
                      }| {
-                        if tags.contains(tag) {
-                            let search_body = body.to_lowercase();
-                            if let Some(i) = search_body.find(hashtag) {
-                                return Some(SearchResult {
-                                    id: *id,
-                                    user_id: *user,
-                                    relevant: snippet(body, i),
-                                    result: "post".to_string(),
-                                    ..Default::default()
-                                });
-                            }
+                        if !tags.iter().any(|other| other.to_lowercase() == *tag) {
+                            return None;
                         }
-                        None
+                        // The hashtag decides, the text is only searched for the excerpt: there, the
+                        // hashtag can also be written with a `$`.
+                        let search_body = body.to_lowercase();
+                        let i = search_body
+                            .find(hashtag)
+                            .or_else(|| search_body.find(tag.as_str()))
+                            .unwrap_or_default();
+                        Some(SearchResult {
+                            id: *id,
+                            user_id: *user,
+                            relevant: snippet(body, i),
+                            result: "post".to_string(),
+                            ..Default::default()
+                        })
                     },
                 )
                 .take(MAX_RESULTS)

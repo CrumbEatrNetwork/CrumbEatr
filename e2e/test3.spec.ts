@@ -65,22 +65,35 @@ test.describe("Regular users flow, part two", () => {
             }),
         ).toBeVisible();
 
+        // The page shows a vote before it is stored
+        const stored = () =>
+            page.waitForResponse((response) => /\/call$/.test(response.url()));
+
         // Vote on poll
         const feedItem = page.locator(".feed_item", { hasText: /Poll/ });
         await feedItem.locator("input[type=radio]").first().click();
+        const vote = stored();
         await feedItem
             .getByRole("button", { name: "SUBMIT", exact: true })
             .click();
         await expect(feedItem).toHaveText(/100%/);
+        await vote;
 
         // Revote
         await feedItem.getByRole("link", { name: /CHANGE VOTE/ }).click();
         await feedItem.locator("input[type=radio]").nth(1).click();
+        const anonymousVote = stored();
         await feedItem
             .getByRole("button", { name: "SUBMIT ANONYMOUSLY" })
             .click();
         await expect(feedItem).toHaveText(/100%/);
-        await expect(feedItem).toHaveText(/N\/A/);
+        await expect(feedItem).toHaveText(/1 anonymous/);
+        await anonymousVote;
+
+        // The vote was stored, not only shown
+        await page.reload();
+        await expect(feedItem).toHaveText(/100%/);
+        await expect(feedItem).toHaveText(/1 anonymous/);
     });
 
     test("Repost the poll", async () => {

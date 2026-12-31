@@ -6,7 +6,7 @@ use self::post::{archive_cold_posts, Extension, Poll, Post, PostId};
 use self::proposals::{Payload, Release, Status};
 use self::reports::Report;
 use self::token::{account, TransferArgs};
-use self::user::{Filters, Notification, Predicate, UserFilter};
+use self::user::{Notification, Predicate, UserFilter};
 use crate::assets::export_token_supply;
 use crate::env::user::CreditsDelta;
 use crate::proposals::Proposal;
@@ -469,13 +469,20 @@ pub enum Destination {
 
 impl State {
     pub fn tags_cost(&self, tags: Box<dyn Iterator<Item = &'_ String> + '_>) -> Credits {
-        tags.fold(0, |acc, tag| {
-            acc + self
-                .tag_subscribers
-                .get(tag.to_lowercase().as_str())
-                .copied()
-                .unwrap_or_default()
-        }) as Credits
+        // `#Foo` and `#foo` in one post are the same hashtag and paid once.
+        tags.map(|tag| tag.to_lowercase())
+            .collect::<BTreeSet<_>>()
+            .iter()
+            .filter_map(|tag| self.tag_subscribers.get(tag))
+            .sum::<usize>() as Credits
+    }
+
+    /// Adds the post to the list of posts with hashtags. The list is read from its end and has to
+    /// stay sorted, so an older post goes to its own place and doesn't move up.
+    pub fn list_post_with_tags(&mut self, id: PostId) {
+        if let Err(place) = self.posts_with_tags.binary_search(&id) {
+            self.posts_with_tags.insert(place, id);
+        }
     }
 
     /// Announces the wallet that the caller wants to link to their account. After that, the wallet
@@ -1093,52 +1100,68 @@ impl State {
         result
     }
 
+    /// Returns the posts of all realms the user is in, the newest first.
     pub fn realms_posts(
         &self,
         caller: Principal,
-        page: usize,
         offset: PostId,
     ) -> Box<dyn Iterator<Item = &'_ Post> + '_> {
-        let realm_ids = match self
-            .principal_to_user(caller)
-            .map(|user| user.realms.as_slice())
-        {
-            None | Some(&[]) => return Box::new(std::iter::empty()),
-            Some(ids) => ids.iter().collect::<BTreeSet<_>>(),
-        };
-        Box::new(
-            self.last_posts(None, offset, 0, false)
-                .filter(move |post| {
-                    post.realm
-                        .as_ref()
-                        .map(|id| realm_ids.contains(&id))
-                        .unwrap_or_default()
-                })
-                .skip(page * CONFIG.feed_page_size)
-                .take(CONFIG.feed_page_size),
-        )
+        match self.principal_to_user(caller) {
+            Some(user) => self.posts_of_realms(user.realms.iter().collect::<BTreeSet<_>>(), offset),
+            None => Box::new(std::iter::empty()),
+        }
     }
 
-    pub fn hot_posts(
-        &self,
-        realm: Option<RealmId>,
-        page: usize,
+    /// Returns the root posts of the realms, the newest first. Every realm has a list of them, so no
+    /// other post has to be read, however old they are.
+    fn posts_of_realms<'a, 'b>(
+        &'a self,
+        realm_ids: impl IntoIterator<Item = &'b RealmId>,
         offset: PostId,
-        filter: Option<&dyn Fn(&Post) -> bool>,
-    ) -> Box<dyn Iterator<Item = &'_ Post> + '_> {
-        let mut hot_posts = self
-            .last_posts(realm, offset, time().saturating_sub(4 * WEEK), false)
-            .filter(|post| !matches!(post.extension, Some(Extension::Proposal(_))))
-            .filter(|post| filter.map(|f| f(post)).unwrap_or(true))
-            .take(1000)
+    ) -> Box<dyn Iterator<Item = &'a Post> + 'a> {
+        let mut ids = realm_ids
+            .into_iter()
+            .filter_map(|id| self.realms.get(id))
+            .flat_map(|realm| realm.posts.iter().copied())
+            .filter(|id| offset == 0 || *id <= offset)
             .collect::<Vec<_>>();
-        hot_posts.sort_unstable_by_key(|post| Reverse(post.heat()));
-        Box::new(
-            hot_posts
-                .into_iter()
-                .skip(page * CONFIG.feed_page_size)
-                .take(CONFIG.feed_page_size),
-        )
+        // A post that was moved into a realm is at the end of its list.
+        ids.sort_unstable();
+        self.load_posts(ids.into_iter().rev(), 0, false)
+    }
+
+    /// Returns the posts of the last four weeks that pass the filter, the hottest first. Most realms
+    /// are quieter than that, so a realm goes on with its older posts.
+    pub fn hot_posts<'a>(
+        &'a self,
+        realm: Option<RealmId>,
+        now: Time,
+        filter: impl Fn(&Post) -> bool + 'a,
+    ) -> Box<dyn Iterator<Item = &'a Post> + 'a> {
+        const MAX_HOT_POSTS: usize = 1000;
+
+        let genesis = now.saturating_sub(4 * WEEK);
+        let visible = move |post: &&Post| {
+            !matches!(post.extension, Some(Extension::Proposal(_))) && filter(post)
+        };
+        let mut posts = match &realm {
+            Some(id) => self.posts_of_realms([id], 0),
+            None => self.last_posts(None, 0, 0, false),
+        }
+        .peekable();
+        let mut hot_posts =
+            std::iter::from_fn(|| posts.next_if(|post| post.creation_timestamp() >= genesis))
+                .filter(&visible)
+                .take(MAX_HOT_POSTS)
+                .collect::<Vec<_>>();
+        // Most posts have no heat anymore. They need a fixed order too, or the next page repeats
+        // some of them and leaves out others.
+        hot_posts.sort_by_cached_key(|post| Reverse((post.heat(now), post.id)));
+        if realm.is_none() {
+            return Box::new(hot_posts.into_iter());
+        }
+        // The older ones are only read when a page gets to them.
+        Box::new(hot_posts.into_iter().chain(posts.filter(visible)))
     }
 
     pub fn toggle_realm_membership(&mut self, principal: Principal, name: String) -> bool {
@@ -3035,23 +3058,17 @@ impl State {
         realm: Option<RealmId>,
         tags: Vec<String>,
         users: Vec<UserId>,
-        page: usize,
         offset: PostId,
     ) -> Box<dyn Iterator<Item = &'_ Post> + '_> {
-        let query: HashSet<_> = tags.into_iter().map(|tag| tag.to_lowercase()).collect();
+        let query: BTreeSet<_> = tags.into_iter().map(|tag| tag.to_lowercase()).collect();
         Box::new(
             self.posts_with_tags(realm, offset, true)
                 .filter(move |post| {
                     (users.is_empty() || users.contains(&post.user))
-                        && post
-                            .tags
+                        && query
                             .iter()
-                            .map(|tag| tag.to_lowercase())
-                            .collect::<HashSet<_>>()
-                            .is_superset(&query)
-                })
-                .skip(page * CONFIG.feed_page_size)
-                .take(CONFIG.feed_page_size),
+                            .all(|tag| post.tags.iter().any(|other| other.to_lowercase() == *tag))
+                }),
         )
     }
 
@@ -3085,54 +3102,92 @@ impl State {
     ) -> Box<dyn Iterator<Item = &'a Post> + 'a> {
         let iter: Box<dyn Iterator<Item = _>> =
             match realm_id.and_then(|realm_id| self.realms.get(&realm_id)) {
-                Some(realm) => Box::new(
-                    realm
+                Some(realm) => {
+                    let mut ids = realm
                         .posts
                         .iter()
-                        .rev()
-                        .skip_while(move |post_id| offset > 0 && *post_id > &offset)
-                        .copied(),
-                ),
+                        .copied()
+                        .filter(|id| offset == 0 || *id <= offset)
+                        .collect::<Vec<_>>();
+                    // A post that was moved into a realm is at the end of its list.
+                    ids.sort_unstable();
+                    Box::new(ids.into_iter().rev())
+                }
                 _ => {
+                    // The offset is a post of the feed, like in all other lists.
                     let last_id = if offset > 0 {
-                        offset.min(self.next_post_id)
+                        offset.saturating_add(1).min(self.next_post_id)
                     } else {
                         self.next_post_id
                     };
                     Box::new((0..last_id).rev())
                 }
             };
+        self.load_posts(iter, genesis, with_comments)
+    }
+
+    /// Loads the posts one by one, only as many as are asked for.
+    fn load_posts<'a>(
+        &'a self,
+        ids: impl Iterator<Item = PostId> + 'a,
+        genesis: Time,
+        with_comments: bool,
+    ) -> Box<dyn Iterator<Item = &'a Post> + 'a> {
         Box::new(
-            iter.take_while(within_query_budget)
-                .filter_map(move |i| Post::get(self, &i))
+            ids.take_while(within_query_budget)
+                .filter_map(move |id| Post::get(self, &id))
                 .take_while(move |post| post.creation_timestamp() >= genesis)
                 .filter(move |post| !post.is_deleted() && (with_comments || post.parent.is_none())),
         )
     }
 
+    /// Returns the hashtags of the recent discussions with the number of posts. Spellings that only
+    /// differ in capitals are one hashtag, shown the way most posts write it. Only looks at posts in
+    /// the heap, nothing is loaded from the archive for this.
     pub fn recent_tags(&self, realm: Option<RealmId>, n: u64) -> Vec<(String, u64)> {
-        let mut tags: HashMap<String, u64> = Default::default();
+        // Hashtag without capitals -> number of posts, and number of posts per spelling
+        let mut tags: HashMap<String, (u64, BTreeMap<&String, u64>)> = Default::default();
         let mut tags_found = 0;
-        'OUTER: for post in self
-            .posts_with_tags(realm, 0, true)
-            .take_while(|post| !post.archived)
+        for post in self
+            .posts
+            .values()
+            .rev()
+            .take_while(within_query_budget)
+            // We only count tags of root posts, if they have comments or reactions
+            .filter(|post| {
+                post.parent.is_none()
+                    && !post.tags.is_empty()
+                    && !post.is_deleted()
+                    && !(post.reactions.is_empty() && post.children.is_empty())
+                    && (realm.is_none() || post.realm == realm)
+            })
         {
-            for tag in &post.tags {
-                let counter = tags.entry(tag.clone()).or_insert(0);
-                // We only count tags occurrences on root posts, if they have comments or reactions
-                if post.parent.is_some() || post.reactions.is_empty() && post.children.is_empty() {
-                    continue;
-                }
-                *counter += 1;
-                if *counter == 2 {
+            // `#Foo #foo` in one post is one hashtag.
+            let spellings: BTreeMap<_, _> = post
+                .tags
+                .iter()
+                .map(|tag| (tag.to_lowercase(), tag))
+                .collect();
+            for (tag, spelling) in spellings {
+                let (posts, uses) = tags.entry(tag).or_default();
+                *posts += 1;
+                *uses.entry(spelling).or_default() += 1;
+                if *posts == 2 {
                     tags_found += 1;
                 }
             }
             if tags_found >= n {
-                break 'OUTER;
+                break;
             }
         }
-        tags.into_iter().filter(|(_, count)| *count > 1).collect()
+        tags.into_values()
+            .filter(|(posts, _)| *posts > 1)
+            .filter_map(|(posts, uses)| {
+                uses.into_iter()
+                    .max_by_key(|(_, uses)| *uses)
+                    .map(|(spelling, _)| (spelling.clone(), posts))
+            })
+            .collect()
     }
 
     /// Returns an iterator of posts from the root post to the post `id`.
@@ -5213,15 +5268,290 @@ pub(crate) mod tests {
             for i in 0..3 {
                 Post::create(state, format!("{}", i), &[], pr(0), 0, None, None, None).unwrap();
             }
-            for offset in [0, 3, u64::MAX] {
+            // The offset is a post of the feed.
+            for (offset, ids) in [
+                (0, vec![2, 1, 0]),
+                (1, vec![1, 0]),
+                (2, vec![2, 1, 0]),
+                (3, vec![2, 1, 0]),
+                (u64::MAX, vec![2, 1, 0]),
+            ] {
                 assert_eq!(
                     state
                         .last_posts(None, offset, 0, true)
                         .map(|post| post.id)
                         .collect::<Vec<_>>(),
-                    [2, 1, 0]
+                    ids
                 );
             }
+        });
+    }
+
+    /// Reads a feed the way the page does it: either by page number, or from the last post on.
+    fn read_feed<'a>(
+        by_page: bool,
+        load: impl Fn(PostId) -> Box<dyn Iterator<Item = &'a Post> + 'a>,
+    ) -> Vec<PostId> {
+        let size = CONFIG.feed_page_size;
+        let mut shown: Vec<PostId> = Vec::new();
+        for page in 0.. {
+            let offset = match (by_page, shown.first(), shown.last()) {
+                (true, Some(first), _) => *first,
+                (false, _, Some(last)) => *last,
+                _ => 0,
+            };
+            let ids = load(offset)
+                .skip(if by_page { page * size } else { 0 })
+                .take(size)
+                .map(|post| post.id)
+                .collect::<Vec<_>>();
+            let full = ids.len() >= size;
+            if by_page {
+                assert!(ids.iter().all(|id| !shown.contains(id)));
+            }
+            let last = shown.last().copied();
+            shown.extend(ids.into_iter().filter(|id| last != Some(*id)));
+            if !full || shown.last() == Some(&0) {
+                break;
+            }
+        }
+        shown
+    }
+
+    #[test]
+    fn test_feeds_have_no_gaps() {
+        STATE.with(|cell| cell.replace(Default::default()));
+        mutate(|state| {
+            state.memory.init_test_api();
+            state.realms.insert("TEST".into(), Realm::default());
+            state.realms.insert("OTHER".into(), Realm::default());
+            let reader = create_user(state, pr(0));
+            for i in 1..4 {
+                create_user_with_credits(state, pr(i), 5000);
+            }
+            for i in 0..3 {
+                assert!(state.toggle_realm_membership(pr(i), "TEST".into()));
+            }
+            assert!(state.toggle_realm_membership(pr(3), "OTHER".into()));
+            // Every fifth post is from the user that will be muted.
+            for i in 0..100u64 {
+                let author = if i % 5 == 0 { pr(2) } else { pr(1) };
+                let body = format!("{} #Tag", i);
+                Post::create(state, body, &[], author, 0, None, Some("TEST".into()), None).unwrap();
+            }
+            Post::create(
+                state,
+                "x".into(),
+                &[],
+                pr(3),
+                0,
+                None,
+                Some("OTHER".into()),
+                None,
+            )
+            .unwrap();
+            // Only a few posts are left in the heap.
+            post::archive_cold_posts(state, 10).unwrap();
+            let muted = state.principal_to_user(pr(2)).unwrap().id;
+            let user = state.principal_to_user_mut(pr(0)).unwrap();
+            user.toggle_filter("user".into(), muted.to_string())
+                .unwrap();
+            user.toggle_following_feed(vec!["tag".into()]).unwrap();
+            user.show_posts_in_realms = true;
+
+            let expected = (0..100).rev().filter(|i| i % 5 != 0).collect::<Vec<_>>();
+            let state = &*state;
+            let user = &state.users[&reader];
+            for by_page in [true, false] {
+                assert_eq!(
+                    read_feed(by_page, |offset| {
+                        let wanted = user.tab_filter(state, None);
+                        Box::new(
+                            state
+                                .realms_posts(pr(0), offset)
+                                .filter(move |post| wanted(post)),
+                        )
+                    }),
+                    expected
+                );
+                assert_eq!(
+                    read_feed(by_page, |offset| {
+                        let wanted = user.tab_filter(state, Some(&"TEST".to_string()));
+                        Box::new(
+                            state
+                                .last_posts(Some("TEST".into()), offset, 0, false)
+                                .filter(move |post| wanted(post)),
+                        )
+                    }),
+                    expected
+                );
+                assert_eq!(
+                    read_feed(by_page, |offset| {
+                        let wanted = user.tab_filter(state, None);
+                        Box::new(
+                            state
+                                .posts_by_tags(None, vec!["TAG".into()], vec![], offset)
+                                .filter(move |post| wanted(post)),
+                        )
+                    }),
+                    expected
+                );
+            }
+            // This one cuts its pages itself.
+            for by_page in [true, false] {
+                let mut shown: Vec<PostId> = vec![];
+                for page in 0..4 {
+                    let (page, offset) = match (by_page, shown.first(), shown.last()) {
+                        (true, Some(first), _) => (page, *first),
+                        (false, _, Some(last)) => (0, *last),
+                        _ => (0, 0),
+                    };
+                    for post in user.personal_feed(state, page, offset) {
+                        if !shown.contains(&post.id) {
+                            shown.push(post.id);
+                        }
+                    }
+                }
+                assert_eq!(shown, expected);
+            }
+            // Trending goes on with older posts and doesn't need an offset.
+            assert_eq!(
+                read_feed(true, |_| state.hot_posts(
+                    Some("TEST".into()),
+                    100 * WEEK,
+                    user.tab_filter(state, Some(&"TEST".to_string()))
+                )),
+                expected
+            );
+        });
+    }
+
+    #[test]
+    fn test_hot_posts() {
+        STATE.with(|cell| cell.replace(Default::default()));
+        mutate(|state| {
+            state.memory.init_test_api();
+            state.realms.insert("TEST".into(), Realm::default());
+            create_user(state, pr(0));
+            let fan = create_user(state, pr(1));
+            assert!(state.toggle_realm_membership(pr(0), "TEST".into()));
+            for i in 0..8 {
+                let timestamp = if i < 5 { WEEK } else { 10 * WEEK - DAY };
+                Post::create(
+                    state,
+                    i.to_string(),
+                    &[],
+                    pr(0),
+                    timestamp,
+                    None,
+                    Some("TEST".into()),
+                    None,
+                )
+                .unwrap();
+            }
+            for id in [1, 5] {
+                Post::mutate(state, &id, |post| {
+                    post.make_hot(fan, 10_000);
+                    Ok(())
+                })
+                .unwrap();
+            }
+            let hot = |state: &State, realm: Option<&str>| {
+                state
+                    .hot_posts(realm.map(|name| name.to_string()), 10 * WEEK, |_| true)
+                    .map(|post| post.id)
+                    .collect::<Vec<_>>()
+            };
+            // The hot post comes first and all others follow from the newest on, older ones only in
+            // the realm.
+            assert_eq!(hot(state, None), [5, 7, 6]);
+            assert_eq!(hot(state, Some("TEST")), [5, 7, 6, 4, 3, 2, 1, 0]);
+            assert!(hot(state, Some("UNKNOWN")).is_empty());
+            // A post that was moved into the realm is at the end of its list.
+            post::change_realm(state, 0, None);
+            post::change_realm(state, 0, Some("TEST".into()));
+            assert_eq!(state.realms["TEST"].posts.last(), Some(&0));
+            assert_eq!(hot(state, Some("TEST")), [5, 7, 6, 4, 3, 2, 1, 0]);
+            for (offset, ids) in [
+                (0, vec![7, 6, 5, 4, 3, 2, 1, 0]),
+                (2, vec![2, 1, 0]),
+                (0, vec![7, 6, 5, 4, 3, 2, 1, 0]),
+            ] {
+                assert_eq!(
+                    state
+                        .last_posts(Some("TEST".into()), offset, 0, false)
+                        .map(|post| post.id)
+                        .collect::<Vec<_>>(),
+                    ids
+                );
+            }
+            assert_eq!(
+                state
+                    .realms_posts(pr(0), 0)
+                    .map(|post| post.id)
+                    .collect::<Vec<_>>(),
+                [7, 6, 5, 4, 3, 2, 1, 0]
+            );
+        });
+    }
+
+    #[test]
+    fn test_hashtags_ignore_capitals() {
+        STATE.with(|cell| cell.replace(Default::default()));
+        mutate(|state| {
+            state.memory.init_test_api();
+            state.realms.insert("TEST".into(), Realm::default());
+            create_user(state, pr(0));
+            let fan = create_user(state, pr(1));
+            assert!(state.toggle_realm_membership(pr(0), "TEST".into()));
+            for (body, realm) in [
+                ("a #Foo b", Some("TEST".to_string())),
+                ("#foo #FOO", None),
+                ("buy $Foo", Some("TEST".to_string())),
+                ("#food", None),
+                ("foo", None),
+            ] {
+                Post::create(state, body.into(), &[], pr(0), 0, None, realm, None).unwrap();
+            }
+            let found = |state: &State, query: &str| {
+                search::search(state, query.into())
+                    .into_iter()
+                    .map(|result| {
+                        assert!(!result.relevant.is_empty());
+                        result.id
+                    })
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(found(state, "#foo"), [2, 1, 0]);
+            assert_eq!(found(state, "#FOO"), [2, 1, 0]);
+            assert_eq!(found(state, "#food"), [3]);
+
+            // Only discussions count for the tag cloud.
+            assert!(state.recent_tags(None, 10).is_empty());
+            for id in 0..5 {
+                Post::mutate(state, &id, |post| {
+                    post.reactions.insert(1, BTreeSet::from([fan]));
+                    Ok(())
+                })
+                .unwrap();
+            }
+            assert_eq!(state.recent_tags(None, 10), [("Foo".to_string(), 3)]);
+            assert_eq!(
+                state.recent_tags(Some("TEST".into()), 10),
+                [("Foo".to_string(), 2)]
+            );
+            assert!(state.recent_tags(Some("OTHER".into()), 10).is_empty());
+
+            // The same hashtag is paid once per post.
+            state.tag_subscribers.insert("foo".into(), 3);
+            let cost = |tags: &[&str]| {
+                let tags = tags.iter().map(|tag| tag.to_string()).collect::<Vec<_>>();
+                state.tags_cost(Box::new(tags.iter()))
+            };
+            assert_eq!(cost(&["Foo", "foo", "FOO"]), 3);
+            assert_eq!(cost(&["bar"]), 0);
+            let post = Post::get(state, &1).unwrap();
+            assert_eq!(post.costs(state, 0), CONFIG.post_cost + 3);
         });
     }
 
@@ -5994,15 +6324,15 @@ pub(crate) mod tests {
 
             // without filters we see the new post
             let post_visible = |state: &State| {
-                let inverse_filters = state.principal_to_user(caller).map(|user| &user.filters);
-                state
+                let wanted = state
+                    .principal_to_user(caller)
+                    .unwrap()
+                    .tab_filter(state, None);
+                let visible = state
                     .last_posts(None, 0, 0, true)
-                    .filter(|post| {
-                        inverse_filters
-                            .map(|filters| !post.matches_filters(filters))
-                            .unwrap_or(true)
-                    })
-                    .any(|post| post.id == post_id)
+                    .filter(|post| wanted(post))
+                    .any(|post| post.id == post_id);
+                visible
             };
             assert!(post_visible(state));
 

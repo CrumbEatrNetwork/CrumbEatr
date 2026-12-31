@@ -20,6 +20,7 @@ export const Feed = ({ params }: { params: string[] }) => {
         <div className="column_container">
             <FeedBar params={params} callback={setFilter} />
             <PostFeed
+                byId={true}
                 feedLoader={async (page: number, offset: PostId) => {
                     const tags: string[] = [],
                         users: UserId[] = [];
@@ -100,9 +101,13 @@ const FeedExtender = ({
                             offLabel="MUTE"
                             onLabel="UNMUTE"
                             classNameArg="max_width_col"
-                            currState={() =>
-                                window.user.filters.tags.includes(filter[0])
-                            }
+                            currState={() => {
+                                // Hashtags are compared without capitals.
+                                const tag = filter[0].toLowerCase();
+                                return window.user.filters.tags.some(
+                                    (muted) => muted.toLowerCase() == tag,
+                                );
+                            }}
                             toggler={() =>
                                 switchCall("toggle_filter", "tag", filter[0])
                             }
