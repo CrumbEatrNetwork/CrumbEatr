@@ -18,7 +18,7 @@ import {
 import { Content } from "./content";
 import { Close } from "./icons";
 import { getTheme, parseTheme, setRealmUI } from "./theme";
-import { Realm, Theme, UserFilter, UserId } from "./types";
+import { Realm, Theme, UserId } from "./types";
 import { showError, showNote } from "./notice";
 
 // Writes a list of people as names. Whoever this page has no name for is written as a number,
@@ -63,6 +63,7 @@ const knownNames = (): { [id: UserId]: string } => ({
 export const RealmForm = ({ existingName }: { existingName?: string }) => {
     const editing = !!existingName;
     const userId = window.user.id;
+    const { realm_cost } = window.backendCache.config;
 
     const [theme, setTheme] = React.useState<Theme>();
     const [name, setName] = React.useState("");
@@ -589,6 +590,12 @@ export const RealmForm = ({ existingName }: { existingName?: string }) => {
                                 `Not found: ${unknown.join(", ")}. Please correct the lists of people first.`,
                             );
                         if (!valid) return;
+                        if (!editing && window.user.cycles < realm_cost) {
+                            showNote(
+                                `Creating a realm costs ${realm_cost.toLocaleString()} credits. You have ${window.user.cycles.toLocaleString()}.`,
+                            );
+                            return;
+                        }
                         realm.theme = JSON.stringify(theme) || "";
                         const response = await window.api.call<any>(
                             editing ? "edit_realm" : "create_realm",
@@ -614,7 +621,11 @@ export const RealmForm = ({ existingName }: { existingName?: string }) => {
                         }
                         setRealmUI(name);
                     }}
-                    label={editing ? "SAVE" : "CREATE"}
+                    label={
+                        editing
+                            ? "SAVE"
+                            : `CREATE (${realm_cost.toLocaleString()} CREDITS)`
+                    }
                 />
             </div>
         </div>
@@ -677,6 +688,7 @@ export const RealmHeader = ({ name }: { name: string }) => {
                         <ButtonWithLoading
                             styleArg={colors}
                             testId="realm-close-button"
+                            title="Close the realm"
                             onClick={async () => {
                                 window.realm = "";
                                 location.href = "/#/home";
@@ -825,7 +837,8 @@ export const Realms = () => {
     }, [filter]);
 
     const user = window.user;
-    const unset = (filter: UserFilter) =>
+    const unset = ({ filter, whitelist }: Realm) =>
+        whitelist.length == 0 &&
         !filter.safe &&
         filter.downvotes == 0 &&
         filter.age_days == 0 &&
@@ -923,7 +936,7 @@ export const Realms = () => {
                                                 JOINED
                                             </span>
                                         )}
-                                        {unset(realm.filter) && (
+                                        {unset(realm) && (
                                             <span
                                                 className="padded_rounded vcentered small_text left_half_spaced"
                                                 style={{
@@ -970,7 +983,7 @@ export const Realms = () => {
 
 const Restrictions = ({ realm }: { realm: Realm }) => {
     const restrictions = [];
-    const { age_days, safe, balance, num_followers } = realm.filter;
+    const { age_days, safe, balance, num_followers, downvotes } = realm.filter;
     if (safe)
         restrictions.push(
             <>Users without negative rewards or recently confirmed reports.</>,
@@ -983,6 +996,14 @@ const Restrictions = ({ realm }: { realm: Realm }) => {
             <>
                 Minimal {window.backendCache.config.token_symbol} balance:{" "}
                 {balance}
+            </>,
+        );
+    if (downvotes > 0)
+        restrictions.push(
+            <>
+                Maximal number of downvotes in the last{" "}
+                {window.backendCache.config.downvote_counting_period_days} days:{" "}
+                {downvotes}
             </>,
         );
     if (realm.whitelist.length > 0)

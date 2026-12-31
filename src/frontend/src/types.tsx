@@ -329,6 +329,7 @@ declare global {
                 max_blob_size_bytes: number;
                 name_change_cost: number;
                 max_realm_name: number;
+                realm_cost: number;
                 max_realm_logo_len: number;
                 post_cost: number;
                 post_deletion_penalty_factor: number;

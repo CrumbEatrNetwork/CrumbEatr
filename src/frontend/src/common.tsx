@@ -910,6 +910,56 @@ export const tokenWithDecimals = (n: number) => {
     });
 };
 
+// How long a reaction is held before it counts, for members who chose no time of their own.
+export const HOLD_MS = 750;
+export const isHoldTime = (time?: string) =>
+    !!time?.trim() && Number(time) >= 0;
+
+// The canister replaces all settings with what it gets. So the newest ones are read first and only
+// the changes are put on top, which keeps what was changed on another device meanwhile. A change to
+// `undefined` takes a setting away.
+const mergeSettings = async (changes: {
+    [name: string]: string | undefined;
+}): Promise<any> => {
+    const before = window.user;
+    await window.reloadUser();
+    // Without the newest settings nothing is sent, or old ones could replace them.
+    if (!window.user || window.user === before)
+        return { Err: "The app didn't answer, please try again" };
+    const user = window.user;
+    const stored = user.settings;
+    const settings: { [name: string]: string } = { ...stored };
+    Object.entries(changes).forEach(([name, value]) => {
+        if (value === undefined) delete settings[name];
+        else settings[name] = value;
+    });
+    user.settings = settings;
+    const response = await window.api.call<any>(
+        "update_user_settings",
+        settings,
+    );
+    // Not taken, or nobody knows: what was read before counts until the next reading.
+    if (!response || "Err" in response) {
+        user.settings = stored;
+        if (window.user?.settings === settings) window.user.settings = stored;
+    }
+    return response || { Err: "The app didn't answer, please try again" };
+};
+
+// One after the other: two at once could read the same settings, and the later one would undo the
+// earlier. One that hangs holds up the next for a minute at most.
+let saving: Promise<any> = Promise.resolve();
+export const saveSettings = (changes: {
+    [name: string]: string | undefined;
+}): Promise<any> => {
+    const save = saving.then(() => mergeSettings(changes));
+    saving = Promise.race([
+        save.catch(() => undefined),
+        new Promise((done) => setTimeout(done, 60000)),
+    ]);
+    return save;
+};
+
 export const IconToggleButton = ({
     title,
     icon,
@@ -929,6 +979,7 @@ export const IconToggleButton = ({
 }) => (
     <button
         title={title}
+        aria-pressed={pressed}
         data-meta="skipClicks"
         onClick={(e) => {
             e.preventDefault();

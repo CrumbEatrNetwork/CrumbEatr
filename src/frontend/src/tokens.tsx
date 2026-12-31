@@ -242,7 +242,10 @@ export const Tokens = () => {
                 <hr />
                 <h2>
                     UPCOMING MINTING (
-                    {token(rewards.reduce((acc, [_, val]) => acc + val, 0))})
+                    {tokenBalance(
+                        rewards.reduce((acc, [_, val]) => acc + val, 0),
+                    )}
+                    )
                 </h2>
                 <div
                     className={`dynamic_table ${
@@ -253,7 +256,7 @@ export const Tokens = () => {
                         ([userId, tokens]) => (
                             <div key={userId} className="db_cell">
                                 <UserLink id={userId} />
-                                <code>{token(tokens)}</code>
+                                <code>{tokenBalance(tokens)}</code>
                             </div>
                         ),
                     )}

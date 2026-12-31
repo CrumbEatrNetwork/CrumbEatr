@@ -127,10 +127,11 @@ const FeedBar = ({
     React.useEffect(() => setFilter(params), [params]);
 
     const refilter = () => {
-        if (!filterVal) return;
+        const token = filterVal.replace("#", "").trim();
+        if (!token) return;
         // we need to create a new array for react to notice
         const newFilter = filter.map((val) => val);
-        newFilter.push(filterVal.replace("#", ""));
+        newFilter.push(token);
         setFilterVal("");
         setFilter(newFilter);
         callback(newFilter);

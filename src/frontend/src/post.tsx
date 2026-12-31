@@ -14,7 +14,9 @@ import {
     Loading,
     reactionCosts,
     loadPosts,
+    HOLD_MS,
     IconToggleButton,
+    isHoldTime,
     RealmSpan,
     setTitle,
     ButtonWithLoading,
@@ -1194,10 +1196,9 @@ const PostBar = ({
     React.useEffect(() => {
         if (cantReact) setShowEmojis(false);
     }, [cantReact]);
-    const delay =
-        user && "tap_and_hold" in user.settings
-            ? Number(user.settings.tap_and_hold)
-            : 750;
+    // An emptied or unreadable time must not place a reaction at the first touch.
+    const chosen = user?.settings.tap_and_hold;
+    const delay = isHoldTime(chosen) ? Number(chosen) : HOLD_MS;
 
     const stopGauge = () => {
         clearInterval(progressInterval);
@@ -1284,6 +1285,7 @@ const PostBar = ({
                         pressed={showEmojis}
                         onClick={() => setShowEmojis(!showEmojis)}
                         testId="reaction-picker"
+                        title="React"
                         icon={<More />}
                     />
                 )}
@@ -1294,6 +1296,7 @@ const PostBar = ({
                         )}
                         {post.reposts.length > 0 && (
                             <IconToggleButton
+                                title="Reposts"
                                 onClick={() =>
                                     (location.href = `#/reposts/${post.id}`)
                                 }
@@ -1309,6 +1312,7 @@ const PostBar = ({
                             <IconToggleButton
                                 pressed={showComments}
                                 testId="post-comments-toggle"
+                                title="Comments"
                                 onClick={
                                     showCarret
                                         ? (event) => goInside(event, true)
@@ -1344,6 +1348,7 @@ const PostBar = ({
                         {(isThreadView || showCarret) && (
                             <button
                                 className="reaction_button unselected"
+                                title="Open"
                                 onClick={(e) => goInside(e)}
                             >
                                 <CarretRight />

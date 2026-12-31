@@ -1,5 +1,12 @@
 import * as React from "react";
-import { ButtonWithLoading, HeadBar, avatarUrl } from "./common";
+import {
+    ButtonWithLoading,
+    HeadBar,
+    HOLD_MS,
+    avatarUrl,
+    isHoldTime,
+    saveSettings,
+} from "./common";
 import { cropSquareToJpeg, loadFile } from "./form";
 import { User, UserFilter } from "./types";
 import { getPublicKey } from "./logins";
@@ -15,6 +22,8 @@ export const Settings = ({ invite }: { invite?: string }) => {
     const [settings, setSettings] = React.useState<{ [name: string]: string }>(
         {},
     );
+    // The settings as they were when the form opened or was saved: only what differs is sent.
+    const known = React.useRef<{ [name: string]: string }>({});
     const [label, setLabel] = React.useState(null);
     const [timer, setTimer] = React.useState<any>();
     const [uiRefresh, setUIRefresh] = React.useState(false);
@@ -49,6 +58,7 @@ export const Settings = ({ invite }: { invite?: string }) => {
         setName(user.name);
         setAbout(user.about);
         setSettings(user.settings);
+        known.current = { ...user.settings };
         setGovernance(user.governance.toString());
         setShowPostsInRealms(user.show_posts_in_realms.toString());
         setUserFilter(user.filters.noise);
@@ -61,7 +71,12 @@ export const Settings = ({ invite }: { invite?: string }) => {
 
     // Only when the form opens: the account is read again from time to time, and that must not
     // wipe what is being typed.
-    React.useEffect(() => updateData(user), [user?.id]);
+    // Nor what was typed for an account that this form has just created.
+    const created = React.useRef(false);
+    const renamed = React.useRef("");
+    React.useEffect(() => {
+        if (!created.current) updateData(user);
+    }, [user?.id]);
 
     const setSetting = (key: string, e: any) => {
         const newSettings: { [name: string]: string } = {};
@@ -93,7 +108,8 @@ export const Settings = ({ invite }: { invite?: string }) => {
     };
 
     const submit = async () => {
-        if (!user) {
+        // A second try after a half finished one: what went through isn't asked for again.
+        if (!user && !created.current) {
             let response = await window.api.call<any>(
                 "create_user",
                 name,
@@ -107,8 +123,9 @@ export const Settings = ({ invite }: { invite?: string }) => {
                 );
                 return;
             }
+            created.current = true;
         }
-        const nameChange = user && user.name != name;
+        const nameChange = user && user.name != name && renamed.current != name;
         if (nameChange) {
             if (
                 !confirm(
@@ -119,9 +136,20 @@ export const Settings = ({ invite }: { invite?: string }) => {
             )
                 return;
         }
-        const settingsToSave = { ...settings };
+        const edited = { ...settings };
         if (settings.theme === "custom" && customTheme) {
-            settingsToSave.custom_theme = JSON.stringify(customTheme);
+            edited.custom_theme = JSON.stringify(customTheme);
+        }
+        const changes: { [name: string]: string | undefined } = {};
+        Object.entries(edited).forEach(([name, value]) => {
+            if (known.current[name] !== value) changes[name] = value;
+        });
+        // An emptied or unreadable time isn't kept: the usual one counts then.
+        const typedTime = edited.tap_and_hold;
+        const noTime = "tap_and_hold" in changes && !isHoldTime(typedTime);
+        if (noTime) {
+            changes.tap_and_hold = undefined;
+            delete edited.tap_and_hold;
         }
         const responses = await Promise.all([
             window.api.call<any>(
@@ -132,8 +160,14 @@ export const Settings = ({ invite }: { invite?: string }) => {
                 governance == "true",
                 showPostsInRealms == "true",
             ),
-            window.api.call<any>("update_user_settings", settingsToSave),
+            // A new account has no older settings to keep. It isn't read before the page loads
+            // again below, or the app would look ready for a moment.
+            user
+                ? saveSettings(changes)
+                : window.api.call<any>("update_user_settings", edited),
         ]);
+        if (nameChange && responses[0] && !("Err" in responses[0]))
+            renamed.current = name;
         for (let i in responses) {
             const response = responses[i];
             if ("Err" in response) {
@@ -141,6 +175,15 @@ export const Settings = ({ invite }: { invite?: string }) => {
                 return;
             }
         }
+        known.current = edited;
+        // Everything else stays as it is in the form: something may have been typed meanwhile.
+        setSettings((now) => {
+            const next = { ...now };
+            if (noTime && now.tap_and_hold === typedTime)
+                delete next.tap_and_hold;
+            if (edited.custom_theme) next.custom_theme = edited.custom_theme;
+            return next;
+        });
         if (!user || nameChange) location.href = "/";
         else if (uiRefresh) {
             await window.reloadUser();
@@ -258,11 +301,8 @@ export const Settings = ({ invite }: { invite?: string }) => {
                         <input
                             className="bottom_spaced"
                             type="text"
-                            value={
-                                "tap_and_hold" in settings
-                                    ? Number(settings.tap_and_hold)
-                                    : 750
-                            }
+                            inputMode="numeric"
+                            value={settings.tap_and_hold ?? HOLD_MS}
                             onChange={(event) =>
                                 setSetting("tap_and_hold", event)
                             }

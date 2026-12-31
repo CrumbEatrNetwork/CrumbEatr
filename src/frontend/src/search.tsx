@@ -22,7 +22,9 @@ export const Search = ({ initQuery }: { initQuery?: string }) => {
     // The newest search counts: an answer to an earlier one is dropped.
     const request = React.useRef(0);
 
-    const search = async (query: string) => {
+    const search = async (typed: string) => {
+        // Phone keyboards put a space behind a word, which would be searched for as well.
+        const query = typed.trim();
         setHint(false);
         const id = ++request.current;
         if (query.length < 2) {

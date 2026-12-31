@@ -21,8 +21,6 @@ import { PostFeed } from "./post_feed";
 import { PostId, Proposal } from "./types";
 import { showError } from "./notice";
 
-const REPO_RELEASE =
-    "https://github.com/CrumbEatrNetwork/CrumbEatr/releases/latest";
 const REPO_COMMIT = "https://github.com/CrumbEatrNetwork/CrumbEatr/commit";
 
 // The keys are the names of the payloads in the backend.
@@ -534,11 +532,7 @@ export const ProposalView = ({
                             COMMIT:
                             <a
                                 className="left_half_spaced breakable"
-                                href={
-                                    open
-                                        ? REPO_RELEASE
-                                        : `${REPO_COMMIT}/${proposal.payload.Release.commit}`
-                                }
+                                href={`${REPO_COMMIT}/${encodeURIComponent(proposal.payload.Release.commit)}`}
                             >
                                 {commit}
                             </a>

@@ -358,7 +358,7 @@ const App = () => {
                                 REPOSTS OF <a href={`#/post/${id}`}>#{id}</a>
                             </>
                         }
-                        shareLink={`/reposts/${id}`}
+                        shareLink={`reposts/${id}`}
                     />
                 }
                 feedLoader={async () => {

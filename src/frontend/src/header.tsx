@@ -116,7 +116,16 @@ export const Header = ({
                 {!["/", "#/", "", "#/inbox"].includes(location.hash) && (
                     <span
                         className="clickable_color clickable right_half_spaced left_half_spaced"
+                        role="button"
+                        aria-label="Back"
+                        tabIndex={0}
                         onClick={() => history.back()}
+                        onKeyDown={(event) => {
+                            if (event.key != "Enter" && event.key != " ")
+                                return;
+                            event.preventDefault();
+                            history.back();
+                        }}
                     >
                         &#9664;
                     </span>
@@ -126,6 +135,7 @@ export const Header = ({
                     id="logo"
                     className="left_half_spaced"
                     data-testid="home-page-link"
+                    aria-label="Home"
                     // This has to be a part of the app: raw HTML from a server could contain scripts.
                     dangerouslySetInnerHTML={{ __html: logo }}
                 ></a>
@@ -162,6 +172,7 @@ export const Header = ({
                                         toggleUserSection(false);
                                         toggleLinks(false);
                                     }}
+                                    title="My realms"
                                     icon={<Realm />}
                                     testId="toggle-realms"
                                 />
@@ -174,6 +185,7 @@ export const Header = ({
                                         toggleRealms(false);
                                         toggleLinks(false);
                                     }}
+                                    title="My account"
                                     icon={<User />}
                                     testId="toggle-user-section"
                                 />

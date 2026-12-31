@@ -1,7 +1,13 @@
 import * as React from "react";
 import { PostFeed } from "./post_feed";
 import { Search } from "./search";
-import { bigScreen, currentRealm, Loading, NotFound } from "./common";
+import {
+    bigScreen,
+    currentRealm,
+    Loading,
+    NotFound,
+    saveSettings,
+} from "./common";
 import { New, User, Bars, Gem, Infinity, Document, Fire, Realm } from "./icons";
 import { PostId } from "./types";
 
@@ -335,15 +341,10 @@ export const Landing = () => {
                     key={id}
                     data-testid={`tab-${id}`}
                     onClick={() => {
-                        // The settings as they are now: this page can be older than their
-                        // last change, and all of them are sent.
                         const user = window.user;
                         if (user && !currentRealm()) {
                             user.settings.tab = id;
-                            window.api.call<any>(
-                                "update_user_settings",
-                                user.settings,
-                            );
+                            saveSettings({ tab: id });
                         }
                         setFeed(id);
                     }}

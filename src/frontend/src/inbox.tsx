@@ -111,6 +111,7 @@ export const Inbox = () => {
                             {"WatchedPostEntries" in message && (
                                 <button
                                     className="unselected"
+                                    title="Stop watching"
                                     onClick={() =>
                                         closeNotifications(k, () =>
                                             window.api.call(
@@ -125,6 +126,7 @@ export const Inbox = () => {
                             )}
                             <button
                                 className="unselected right_half_spaced"
+                                title="Clear"
                                 onClick={() => closeNotifications(k)}
                             >
                                 <Close classNameArg="action" />

@@ -442,9 +442,14 @@ export const Form = ({
         </article>
     );
 
-    const formButton = (content: JSX.Element, map: (arg: string) => string) => (
+    const formButton = (
+        title: string,
+        content: JSX.Element,
+        map: (arg: string) => string,
+    ) => (
         <button
             className="max_width_col"
+            title={title}
             onClick={(e) => {
                 e.preventDefault();
                 const element: any = textarea.current;
@@ -520,39 +525,70 @@ export const Form = ({
                             }`}
                         >
                             <div className="row_container bottom_half_spaced">
-                                {formButton(<b>B</b>, (v) => `**${v}**`)}
-                                {formButton(<i>I</i>, (v) => `_${v}_`)}
-                                {formButton(<s>S</s>, (v) => `~${v}~`)}
-                                {formButton(<List />, (v) =>
+                                {formButton(
+                                    "Bold",
+                                    <b>B</b>,
+                                    (v) => `**${v}**`,
+                                )}
+                                {formButton(
+                                    "Italic",
+                                    <i>I</i>,
+                                    (v) => `_${v}_`,
+                                )}
+                                {formButton(
+                                    "Strikethrough",
+                                    <s>S</s>,
+                                    (v) => `~${v}~`,
+                                )}
+                                {formButton("List", <List />, (v) =>
                                     v
                                         .split("\n")
                                         .map((line) => "- " + line)
                                         .join("\n"),
                                 )}
-                                {formButton(<ListNumbered />, (v) =>
-                                    v
-                                        .split("\n")
-                                        .map((line, i) => i + 1 + ". " + line)
-                                        .join("\n"),
+                                {formButton(
+                                    "Numbered list",
+                                    <ListNumbered />,
+                                    (v) =>
+                                        v
+                                            .split("\n")
+                                            .map(
+                                                (line, i) =>
+                                                    i + 1 + ". " + line,
+                                            )
+                                            .join("\n"),
                                 )}
-                                {formButton(<Quote />, (v) => `> ${v}`)}
+                                {formButton(
+                                    "Quote",
+                                    <Quote />,
+                                    (v) => `> ${v}`,
+                                )}
                                 {/* Marked words are never taken away: a question that
                                     is closed leaves them as they are, and what a button
                                     adds by itself goes behind them. */}
-                                {formButton(<Link />, (v) => {
+                                {formButton("Link", <Link />, (v) => {
                                     const link = prompt("URL:");
                                     if (!link) return v;
                                     return `[${v}](${link})`;
                                 })}
-                                {formButton(<Pic />, (v) => {
-                                    const alt = prompt("Image name");
-                                    if (!alt) return v;
-                                    const src = prompt("URL");
-                                    if (!src) return v;
-                                    return `${v}${v ? " " : ""}![${alt}](${src})`;
-                                })}
-                                {formButton(<Code />, (v) => `\`${v}\``)}
                                 {formButton(
+                                    "Picture by address",
+                                    <Pic />,
+                                    (v) => {
+                                        const alt = prompt("Image name");
+                                        if (!alt) return v;
+                                        const src = prompt("URL");
+                                        if (!src) return v;
+                                        return `${v}${v ? " " : ""}![${alt}](${src})`;
+                                    },
+                                )}
+                                {formButton(
+                                    "Code",
+                                    <Code />,
+                                    (v) => `\`${v}\``,
+                                )}
+                                {formButton(
+                                    "Table",
                                     <Table />,
                                     (v) => v + tableTemplate,
                                 )}
@@ -619,6 +655,7 @@ export const Form = ({
                                     htmlFor={pickerId}
                                     className="action left_spaced clickable"
                                     data-testid="file-picker"
+                                    title="Attach pictures"
                                 >
                                     <Paperclip />
                                 </label>
@@ -633,6 +670,7 @@ export const Form = ({
                                 {postId == null && !isRepost && (
                                     <IconToggleButton
                                         testId="poll-button"
+                                        title="Poll"
                                         classNameArg="left_half_spaced"
                                         icon={<Bars />}
                                         pressed={!!poll}
