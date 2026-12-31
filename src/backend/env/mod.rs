@@ -25,7 +25,7 @@ use sha2::{Digest, Sha256};
 use std::cell::{Cell, RefCell};
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
-use user::{Draft, User, UserId};
+use user::{Avatar, Draft, User, UserId};
 
 pub mod canisters;
 pub mod config;
@@ -823,7 +823,8 @@ impl State {
         }
 
         // Advisory affordability pre-check: gives an early clean error. Raceable, but with
-        // charge-last a balance drained mid-write just yields "no avatar" + an orphaned blob.
+        // charge-last a balance drained mid-write just yields "no avatar"; the stored picture is
+        // erased again.
         read(|state| {
             state.accepts_new_calls()?;
             let user = state.principal_to_user(caller).ok_or("user not found")?;
@@ -841,14 +842,33 @@ impl State {
 
         // Charge + set avatar together in one synchronous mutate with no trailing await.
         mutate(|state| {
-            let user_id = state.principal_to_user(caller).ok_or("user not found")?.id;
-            state.charge(user_id, CONFIG.avatar_cost, "avatar update")?;
-            state.settle_upload(caller, blob.len());
-            if let Some(user) = state.principal_to_user_mut(caller) {
-                user.avatar = Some((bucket_id.to_string(), offset, blob.len()));
-            }
-            Ok(())
+            state.finish_avatar_update(caller, (bucket_id.to_string(), offset, blob.len()))
         })
+    }
+
+    /// Charges the user for a stored avatar and puts it in place. The avatar that isn't used after
+    /// that is erased: the old one, or the new one if it couldn't be put in place.
+    fn finish_avatar_update(&mut self, caller: Principal, avatar: Avatar) -> Result<(), String> {
+        let result = self.replace_avatar(caller, avatar.clone());
+        let unused = match &result {
+            Ok(old) => old.clone(),
+            Err(_) => Some(avatar),
+        };
+        self.storage.schedule_avatar_erasure(unused);
+        result.map(|_| ())
+    }
+
+    /// Returns the avatar that the user had before.
+    fn replace_avatar(
+        &mut self,
+        caller: Principal,
+        avatar: Avatar,
+    ) -> Result<Option<Avatar>, String> {
+        let user_id = self.principal_to_user(caller).ok_or("user not found")?.id;
+        self.charge(user_id, CONFIG.avatar_cost, "avatar update")?;
+        self.settle_upload(caller, avatar.2);
+        let user = self.users.get_mut(&user_id).ok_or("user not found")?;
+        Ok(user.avatar.replace(avatar))
     }
 
     /// Has to be called by every method that receives content. Fails if the user keeps sending content
@@ -949,10 +969,11 @@ impl State {
         }
     }
 
-    /// Clears a user's avatar reference. The bucket bytes are append-only and left in place.
+    /// Clears a user's avatar. The stored picture is erased.
     pub fn remove_avatar(&mut self, caller: Principal) -> Result<(), String> {
         let user = self.principal_to_user_mut(caller).ok_or("user not found")?;
-        user.avatar = None;
+        let avatar = user.avatar.take();
+        self.storage.schedule_avatar_erasure(avatar);
         Ok(())
     }
 
@@ -4926,6 +4947,80 @@ pub(crate) mod tests {
                 .unwrap();
             assert_eq!(files(state, deleted), 0);
             assert_eq!(scheduled(&state.storage).last(), Some(&(408, 100)));
+        })
+    }
+
+    #[test]
+    fn test_unused_avatars_are_erased() {
+        use storage::tests::scheduled;
+        STATE.with(|cell| {
+            cell.replace(Default::default());
+            let state = &mut *cell.borrow_mut();
+            let id = create_user(state, pr(1));
+            let poor = create_user_with_credits(state, pr(2), CONFIG.avatar_cost);
+            let bucket = pr(100);
+            state.storage.buckets.insert(bucket, 10_000);
+            let avatar = |offset| (bucket.to_string(), offset, 100);
+            let credits = |state: &State, id| state.users.get(&id).unwrap().credits();
+            let current = |state: &State, id| state.users.get(&id).unwrap().avatar.clone();
+
+            // The first avatar replaces nothing.
+            let burned = state.burned_cycles;
+            state.finish_avatar_update(pr(1), avatar(8)).unwrap();
+            assert_eq!(current(state, id), Some(avatar(8)));
+            assert_eq!(credits(state, id), 1000 - CONFIG.avatar_cost);
+            assert_eq!(state.burned_cycles, burned + CONFIG.avatar_cost as i64);
+            assert!(scheduled(&state.storage).is_empty());
+
+            // The image of a post is never touched by any of the following.
+            let post_id =
+                Post::create(state, "Image".into(), &[], pr(1), 0, None, None, None).unwrap();
+            state
+                .add_file(&post_id, format!("aaaaaaaa@{}", bucket), (108, 100))
+                .unwrap();
+
+            // A new avatar: the old one is erased.
+            state.finish_avatar_update(pr(1), avatar(208)).unwrap();
+            assert_eq!(current(state, id), Some(avatar(208)));
+            assert_eq!(scheduled(&state.storage), vec![(8, 100)]);
+
+            // No avatar anymore: the last one is erased, and only once.
+            state.remove_avatar(pr(1)).unwrap();
+            assert_eq!(current(state, id), None);
+            assert_eq!(scheduled(&state.storage), vec![(8, 100), (208, 100)]);
+            state.remove_avatar(pr(1)).unwrap();
+            assert_eq!(scheduled(&state.storage).len(), 2);
+
+            // An avatar that was stored but can't be paid is erased, the old one stays.
+            state.finish_avatar_update(pr(2), avatar(308)).unwrap();
+            assert_eq!(credits(state, poor), 0);
+            let burned = state.burned_cycles;
+            assert!(state.finish_avatar_update(pr(2), avatar(408)).is_err());
+            assert_eq!(current(state, poor), Some(avatar(308)));
+            assert_eq!(credits(state, poor), 0);
+            assert_eq!(state.burned_cycles, burned);
+            assert_eq!(
+                scheduled(&state.storage),
+                vec![(8, 100), (208, 100), (408, 100)]
+            );
+
+            // The same for a caller without a user.
+            assert!(state.finish_avatar_update(pr(3), avatar(508)).is_err());
+            assert_eq!(scheduled(&state.storage).last(), Some(&(508, 100)));
+            assert!(state.remove_avatar(pr(3)).is_err());
+            assert_eq!(scheduled(&state.storage).len(), 4);
+
+            // Nothing outside of our buckets is erased, and never the beginning of a bucket.
+            for place in [(pr(101).to_string(), 608, 100), (bucket.to_string(), 0, 8)] {
+                state.users.get_mut(&id).unwrap().avatar = Some(place);
+                state.remove_avatar(pr(1)).unwrap();
+                assert_eq!(current(state, id), None);
+            }
+            assert_eq!(scheduled(&state.storage).len(), 4);
+
+            assert_eq!(Post::get(state, &post_id).unwrap().files.len(), 1);
+            assert!(!scheduled(&state.storage).contains(&(108, 100)));
+            assert_eq!(current(state, poor), Some(avatar(308)));
         })
     }
 

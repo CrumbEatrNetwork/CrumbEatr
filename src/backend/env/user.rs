@@ -80,6 +80,9 @@ impl UserFilter {
     }
 }
 
+/// Where an avatar is stored: the id of the bucket, the offset and the length.
+pub type Avatar = (String, u64, usize);
+
 #[derive(Serialize, Deserialize)]
 pub struct User {
     pub id: UserId,
@@ -127,11 +130,11 @@ pub struct User {
     pub controlled_realms: HashSet<String>,
     #[serde(default)]
     pub mention_cost: Credits,
-    /// (bucket_canister_id_text, offset, len) of the user's avatar JPEG in the bucket.
+    /// The user's avatar JPEG in the bucket.
     /// None = no avatar. `#[serde(default)]` is mandatory: old records lack this key and
     /// would otherwise panic on post_upgrade deserialization.
     #[serde(default)]
-    pub avatar: Option<(String, u64, usize)>,
+    pub avatar: Option<Avatar>,
     /// The number of bytes that the user has sent on the given day without paying for them.
     #[serde(skip)]
     unpaid_uploads: (u64, usize),

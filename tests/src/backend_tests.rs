@@ -3,6 +3,7 @@ use std::path::Path;
 use candid::{decode_one, encode_args, encode_one, Principal};
 use pocket_ic::{ErrorCode, PocketIc};
 
+use crate::bucket_tests::image;
 use crate::{controller, get_wasm, setup, setup_from_snapshot, CanisterId};
 
 /// Creates a user for the caller. Only canisters built with the `dev` feature have this method,
@@ -107,6 +108,138 @@ fn journal(
     let posts: serde_json::Value = serde_json::from_slice(&blob).unwrap();
     let posts = posts.as_array().unwrap();
     posts.clone()
+}
+
+fn set_avatar(
+    pic: &PocketIc,
+    backend: CanisterId,
+    caller: Principal,
+    picture: &[u8],
+) -> Result<(), String> {
+    let blob = pic
+        .update_call(
+            backend,
+            caller,
+            "set_avatar",
+            encode_one(serde_bytes::ByteBuf::from(picture.to_vec())).unwrap(),
+        )
+        .unwrap();
+    decode_one(&blob).unwrap()
+}
+
+fn remove_avatar(pic: &PocketIc, backend: CanisterId, caller: Principal) -> Result<(), String> {
+    let blob = pic
+        .update_call(backend, caller, "remove_avatar", encode_args(()).unwrap())
+        .unwrap();
+    decode_one(&blob).unwrap()
+}
+
+/// Where the avatar of the user is stored: the bucket, the offset and the length.
+fn avatar(
+    pic: &PocketIc,
+    backend: CanisterId,
+    caller: Principal,
+    name: &str,
+) -> Option<(Principal, u64, usize)> {
+    let blob = pic
+        .query_call(
+            backend,
+            caller,
+            "user",
+            serde_json::json!([name]).to_string().as_bytes().to_vec(),
+        )
+        .unwrap();
+    let user: serde_json::Value = serde_json::from_slice(&blob).unwrap();
+    assert_eq!(user["name"], name);
+    let place = user["avatar"].as_array()?;
+    Some((
+        Principal::from_text(place[0].as_str().unwrap()).unwrap(),
+        place[1].as_u64().unwrap(),
+        place[2].as_u64().unwrap() as usize,
+    ))
+}
+
+/// Gives the canisters the time to finish what they started after an answer.
+fn settle(pic: &PocketIc) {
+    for _ in 0..10 {
+        pic.tick();
+    }
+}
+
+#[test]
+fn test_unused_avatars_are_erased() {
+    let (pic, backend) = setup("crumbeatr");
+    // The first image needs a bucket.
+    pic.add_cycles(backend, 10_000_000_000_000);
+    let caller = Principal::from_slice(&[1; 29]);
+    create_test_user(&pic, backend, caller, "avatars");
+    let pictures: Vec<Vec<u8>> = (1..=4u8).map(|i| vec![i; 1000 * i as usize]).collect();
+    let erased = |len| vec![0; len];
+
+    assert_eq!(avatar(&pic, backend, caller, "avatars"), None);
+    set_avatar(&pic, backend, caller, &pictures[0]).unwrap();
+    let (bucket, first_offset, len) = avatar(&pic, backend, caller, "avatars").unwrap();
+    assert_eq!(image(&pic, bucket, first_offset, len), pictures[0]);
+
+    // The image of a post, right after the avatar: it has to stay as it is all the time.
+    let post_id = add_post(
+        &pic,
+        backend,
+        caller,
+        "![](/blob/aaaaaaaa)",
+        vec![("aaaaaaaa".to_string(), pictures[1].clone())],
+        None,
+    )
+    .unwrap();
+    let post = posts(&pic, backend, caller, vec![post_id]).remove(0);
+    let files = post["files"].as_object().unwrap();
+    assert_eq!(files.len(), 1);
+    let position = files[&format!("aaaaaaaa@{}", bucket)].as_array().unwrap();
+    let post_image = || {
+        image(
+            &pic,
+            bucket,
+            position[0].as_u64().unwrap(),
+            position[1].as_u64().unwrap() as usize,
+        )
+    };
+    assert_eq!(post_image(), pictures[1]);
+
+    // A new avatar: the old one is erased.
+    set_avatar(&pic, backend, caller, &pictures[2]).unwrap();
+    settle(&pic);
+    let (_, second_offset, len) = avatar(&pic, backend, caller, "avatars").unwrap();
+    assert_ne!(second_offset, first_offset);
+    assert_eq!(image(&pic, bucket, second_offset, len), pictures[2]);
+    assert_eq!(
+        image(&pic, bucket, first_offset, pictures[0].len()),
+        erased(pictures[0].len())
+    );
+    assert_eq!(post_image(), pictures[1]);
+
+    // No avatar: the last one is erased.
+    remove_avatar(&pic, backend, caller).unwrap();
+    settle(&pic);
+    assert_eq!(avatar(&pic, backend, caller, "avatars"), None);
+    assert_eq!(image(&pic, bucket, second_offset, len), erased(len));
+    assert_eq!(post_image(), pictures[1]);
+
+    // The bucket doesn't answer: the image is erased by the next hourly run.
+    set_avatar(&pic, backend, caller, &pictures[3]).unwrap();
+    settle(&pic);
+    let (_, third_offset, len) = avatar(&pic, backend, caller, "avatars").unwrap();
+    pic.stop_canister(bucket, Some(backend)).unwrap();
+    remove_avatar(&pic, backend, caller).unwrap();
+    settle(&pic);
+    assert_eq!(avatar(&pic, backend, caller, "avatars"), None);
+    pic.start_canister(bucket, Some(backend)).unwrap();
+    assert_eq!(image(&pic, bucket, third_offset, len), pictures[3]);
+    pic.advance_time(std::time::Duration::from_secs(60 * 60 + 15 * 60));
+    for _ in 0..3 {
+        settle(&pic);
+    }
+    assert_eq!(image(&pic, bucket, third_offset, len), erased(len));
+    assert_eq!(post_image(), pictures[1]);
 }
 
 #[test]

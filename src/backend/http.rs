@@ -176,9 +176,10 @@ fn http_request(req: HttpRequest) -> HttpResponse {
                 headers: add_security_headers(vec![
                     ("Location".to_string(), location),
                     // Short cache: this redirect is MUTABLE (changes when a user sets/changes
-                    // their avatar). The image bytes it points to are immutable (unique bucket
-                    // offset) and cached long by the bucket, so keep only a brief cache here to
-                    // coalesce a feed's render burst while letting avatar changes propagate fast.
+                    // their avatar). The image it points to doesn't change while it's in use
+                    // (unique bucket offset) and is cached long by the bucket, so keep only a
+                    // brief cache here to coalesce a feed's render burst while letting avatar
+                    // changes propagate fast.
                     ("Cache-Control".to_string(), "max-age=10".to_string()),
                 ]),
                 body: Default::default(),

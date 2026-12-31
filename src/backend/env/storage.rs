@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 use super::config::CONFIG;
+use super::user::Avatar;
 
 /// The position of an image in a bucket: the offset and the length.
 pub type Position = (u64, usize);
@@ -76,6 +77,13 @@ impl Storage {
                 self.erasures.push((id, position));
             }
         }
+    }
+
+    /// The same for an avatar that isn't used anymore.
+    pub fn schedule_avatar_erasure(&mut self, avatar: Option<Avatar>) {
+        self.schedule_erasure(
+            avatar.map(|(bucket, offset, length)| (format!("avatar@{}", bucket), (offset, length))),
+        );
     }
 
     /// Overwrites all scheduled images with zeros. If a bucket doesn't answer, the rest has to wait

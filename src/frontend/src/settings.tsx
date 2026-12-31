@@ -240,19 +240,39 @@ export const Settings = ({ invite }: { invite?: string }) => {
                                     accept=".png, .jpg, .jpeg, .gif, image/*"
                                     className="bottom_half_spaced"
                                     onChange={async (ev) => {
-                                        const file = ev.target.files?.[0];
+                                        const field = ev.target;
+                                        const file = field.files?.[0];
                                         if (!file) return;
-                                        const content = await loadFile(file);
-                                        const bytes =
-                                            await cropSquareToJpeg(content);
-                                        const result: any =
-                                            await window.api.set_avatar(bytes);
-                                        if (result && "Err" in result) {
-                                            showError(result.Err);
-                                            return;
+                                        try {
+                                            // A file that can't be loaded was reported already.
+                                            const content = await loadFile(
+                                                file,
+                                            ).catch(() => null);
+                                            if (!content) return;
+                                            const bytes =
+                                                await cropSquareToJpeg(
+                                                    content,
+                                                ).catch(() => null);
+                                            if (!bytes) {
+                                                showError(
+                                                    "This file can't be read as a picture.",
+                                                );
+                                                return;
+                                            }
+                                            const result: any =
+                                                await window.api.set_avatar(
+                                                    bytes,
+                                                );
+                                            if (result && "Err" in result) {
+                                                showError(result.Err);
+                                                return;
+                                            }
+                                            await window.reloadUser();
+                                            setAvatarBust(Date.now());
+                                        } finally {
+                                            // The same file can be chosen again.
+                                            field.value = "";
                                         }
-                                        await window.reloadUser();
-                                        setAvatarBust(Date.now());
                                     }}
                                 />
                                 {user.avatar && (

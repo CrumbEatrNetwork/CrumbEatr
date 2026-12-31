@@ -538,14 +538,18 @@ candid_guard!(set_avatar_guard, "set_avatar");
 /// Sets the caller's avatar. `blob` is a center-cropped square JPEG produced by the frontend.
 async fn set_avatar(blob: Blob) -> Result<(), String> {
     count_upload()?;
-    State::set_avatar(caller(), blob.into_vec()).await
+    let result = State::set_avatar(caller(), blob.into_vec()).await;
+    spawn(Storage::erase_images());
+    result
 }
 
 candid_guard!(remove_avatar_guard, "remove_avatar");
 #[update(guard = "remove_avatar_guard")]
 /// Clears the caller's avatar.
 fn remove_avatar() -> Result<(), String> {
-    mutate(|state| state.remove_avatar(caller()))
+    let result = mutate(|state| state.remove_avatar(caller()));
+    spawn(Storage::erase_images());
+    result
 }
 
 candid_guard!(commit_post_guard, "commit_post");

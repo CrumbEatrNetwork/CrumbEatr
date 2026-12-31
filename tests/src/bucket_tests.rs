@@ -1,4 +1,5 @@
 use candid::{decode_one, encode_one, CandidType, Principal};
+use pocket_ic::PocketIc;
 use serde::{Deserialize, Serialize};
 use serde_bytes::ByteBuf;
 
@@ -19,6 +20,24 @@ struct HttpResponse {
     headers: Headers,
     body: ByteBuf,
     upgrade: Option<bool>,
+}
+
+/// Reads stored bytes the way a browser does.
+pub(crate) fn image(pic: &PocketIc, bucket: Principal, offset: u64, len: usize) -> Vec<u8> {
+    let request = HttpRequest {
+        url: format!("/image?offset={}&len={}", offset, len),
+        headers: vec![],
+    };
+    let bytes = pic
+        .query_call(
+            bucket,
+            Principal::anonymous(),
+            "http_request",
+            encode_one(request).unwrap(),
+        )
+        .unwrap();
+    let response: HttpResponse = decode_one(&bytes).unwrap();
+    response.body.into_vec()
 }
 
 #[test]
