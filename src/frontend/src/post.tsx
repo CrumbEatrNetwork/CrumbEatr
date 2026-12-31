@@ -291,6 +291,75 @@ export const sendOnce = async (
     return null;
 };
 
+// A post that was asked for inside its thread (by a notification or from the inbox) is shown in the
+// middle of the screen and kept there while the page above it still grows: pictures take their
+// space only when they arrive. It is let go when the reader touches the page, when the page is
+// left, or once everything is there. A post that is on the screen anyway isn't moved.
+const KEEP_IN_VIEW_MS = 12000;
+const IN_VIEW_QUIET_MS = 1500;
+const IN_VIEW_EDGE = 12;
+const holdInView = (element: HTMLElement) => {
+    const page = element.closest<HTMLElement>("#stack > div");
+    const started = Date.now();
+    let moved = started;
+    let room = 0;
+    let over = false;
+    const inputs = ["touchstart", "wheel", "keydown", "mousedown"];
+    const stop = () => {
+        over = true;
+        inputs.forEach((name) => window.removeEventListener(name, stop, true));
+    };
+    inputs.forEach((name) =>
+        window.addEventListener(name, stop, { capture: true, passive: true }),
+    );
+    const place = () => {
+        if (over) return;
+        if (
+            !page ||
+            !element.isConnected ||
+            !element.offsetParent ||
+            page.dataset.leaving
+        )
+            return stop();
+        // The post itself counts, not the comments that may open under it.
+        const post =
+            element.querySelector<HTMLElement>(":scope > .post_box") || element;
+        const box = post.getBoundingClientRect();
+        const screen = window.innerHeight;
+        const top = box.top + window.scrollY;
+        const wanted =
+            top + box.height <= screen
+                ? 0
+                : Math.max(
+                      0,
+                      Math.round(
+                          top -
+                              Math.max(IN_VIEW_EDGE, (screen - box.height) / 2),
+                      ),
+                  );
+        // A page that ends right after the post can't be moved that far: it gets the room it lacks.
+        const height = document.documentElement.scrollHeight - room;
+        const lack = Math.max(0, Math.ceil(wanted - (height - screen)));
+        if (lack != room) {
+            room = lack;
+            page.style.paddingBottom = room ? `${room}px` : "";
+        }
+        if (Math.abs(window.scrollY - wanted) > 1) {
+            window.scrollTo({ top: wanted, behavior: "instant" });
+            moved = Date.now();
+        }
+        const now = Date.now();
+        const settled =
+            now - moved > IN_VIEW_QUIET_MS &&
+            Array.from(page.querySelectorAll("img")).every(
+                (picture) => picture.complete || picture.loading == "lazy",
+            );
+        if (settled || now - started > KEEP_IN_VIEW_MS) return stop();
+        requestAnimationFrame(place);
+    };
+    place();
+};
+
 export const PostView = ({
     id,
     data,
@@ -606,7 +675,7 @@ export const PostView = ({
                 // A focused post is brought into view once, when it is first drawn.
                 if (element && focused && !broughtIntoView.current) {
                     broughtIntoView.current = true;
-                    element.scrollIntoView({ behavior: "smooth" });
+                    holdInView(element);
                 }
             }}
             className={classNameArg}

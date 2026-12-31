@@ -1035,7 +1035,8 @@ fn notify_about(state: &mut State, post: &Post) {
                             "reply",
                             &author,
                             preview(),
-                            format!("/#/thread/{}", post.id),
+                            // A tap opens the reply's own page.
+                            format!("/#/post/{}", post.id),
                             format!("reply-{}", post.id),
                         );
                     }
@@ -1078,18 +1079,13 @@ fn notify_about(state: &mut State, post: &Post) {
             if user.accepts(post.user, &user_filter) {
                 user.notify_about_post("You were mentioned in a post", post.id);
                 if to_devices {
-                    // A comment is shown in its thread.
-                    let page = if post.parent.is_some() {
-                        "thread"
-                    } else {
-                        "post"
-                    };
+                    // A tap opens the page of the post or comment itself.
                     push::collect(
                         user.principal,
                         "mention",
                         &author,
                         preview(),
-                        format!("/#/{}/{}", page, post.id),
+                        format!("/#/post/{}", post.id),
                         format!("mention-{}", post.id),
                     );
                 }

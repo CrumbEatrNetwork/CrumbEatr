@@ -385,7 +385,7 @@ mod tests {
                     kind: "reply".into(),
                     name: second_name.clone(),
                     text: "nice one".into(),
-                    url: format!("/#/thread/{}", reply),
+                    url: format!("/#/post/{}", reply),
                     key: format!("reply-{}", reply),
                 }]
             );
@@ -405,7 +405,7 @@ mod tests {
                 (pr(3), "mention", body.as_str())
             );
             assert_eq!(events[0].key, format!("mention-{}", mention));
-            // A tap leads to the post itself, and to a comment in its thread.
+            // A tap leads to the post itself, and so it does for a comment.
             assert_eq!(events[0].url, format!("/#/post/{}", mention));
             let body = format!("@{} look here", third_name);
             let comment = Post::create(state, body, &[], pr(1), 0, Some(post), None, None).unwrap();
@@ -413,7 +413,7 @@ mod tests {
             assert_eq!(events.len(), 1);
             assert_eq!(
                 (events[0].kind.as_str(), events[0].url.as_str()),
-                ("mention", format!("/#/thread/{}", comment).as_str())
+                ("mention", format!("/#/post/{}", comment).as_str())
             );
 
             // A reply that mentions the author of the post as well is one event, not two.
